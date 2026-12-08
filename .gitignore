@@ -1,0 +1,20 @@
+# dependencies
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+dist/
+
+# local settings and caches contain API keys / generated data
+data/settings.json
+data/translations/
+data/*.db
+
+.DS_Store
+
+# local runtime
+.env
+*.log
+data/server.log
+data/server.pid
+backend/.venv/

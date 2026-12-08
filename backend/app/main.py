@@ -1,0 +1,249 @@
+import json
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+from . import llm, vault
+from .config import PROJECT, public_settings, save_settings
+from .ingest import ingest_arxiv, ingest_upload, reparse
+from .translator import cached_map, translate_blocks
+
+app = FastAPI(title="Paper Reader", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+DIST = PROJECT / "frontend" / "dist"
+
+
+class Block(BaseModel):
+    id: str
+    kind: str = "paragraph"
+    text: str
+
+
+class TranslateRequest(BaseModel):
+    paper_id: str
+    blocks: list[Block]
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class Quote(BaseModel):
+    text: str
+    page: int | None = None
+
+
+class ChatRequest(BaseModel):
+    paper_id: str
+    messages: list[ChatMessage]
+    quotes: list[Quote] = Field(default_factory=list)
+    scope: Literal["paper", "quotes"] = "paper"
+
+
+class IngestRequest(BaseModel):
+    target: str
+
+
+class StatusRequest(BaseModel):
+    status: str
+    read_at: str | None = None
+
+
+class SettingsRequest(BaseModel):
+    protocol: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    temperature: float | None = None
+    clear_key: bool = False
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "vault": str(vault.SOURCES), "paper_count": len(vault.list_papers())}
+
+
+@app.get("/api/papers")
+def papers():
+    return {"papers": vault.list_papers()}
+
+
+@app.get("/api/papers/{paper_id}")
+def paper(paper_id: str):
+    try:
+        detail = vault.paper_detail(paper_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "论文不存在")
+    detail["translations"] = cached_map(paper_id, detail["blocks"])
+    detail["settings"] = public_settings()
+    return detail
+
+
+@app.get("/api/papers/{paper_id}/pdf")
+def paper_pdf(paper_id: str):
+    try:
+        folder = vault.find_paper(paper_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "论文不存在")
+    pdf = folder / "paper.pdf"
+    if not pdf.exists():
+        raise HTTPException(404, "没有 PDF")
+    return FileResponse(pdf, media_type="application/pdf")
+
+
+@app.get("/api/papers/{paper_id}/assets/{path:path}")
+def paper_asset(paper_id: str, path: str):
+    try:
+        folder = vault.find_paper(paper_id).resolve()
+    except FileNotFoundError:
+        raise HTTPException(404, "论文不存在")
+    target = (folder / path).resolve()
+    if not target.is_relative_to(folder) or not target.is_file():
+        raise HTTPException(404, "资源不存在")
+    return FileResponse(target)
+
+
+@app.post("/api/papers/{paper_id}/reparse")
+async def paper_reparse(paper_id: str, engine: str = Query("pymupdf")):
+    try:
+        q = await run_in_threadpool(reparse, paper_id, engine)
+    except FileNotFoundError:
+        raise HTTPException(404, "论文不存在或缺少 PDF")
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    return {"parse": q}
+
+
+@app.post("/api/papers/{paper_id}/status")
+def update_status(paper_id: str, req: StatusRequest):
+    try:
+        fm = vault.save_note_meta(paper_id, {"status": req.status, **({"read_at": req.read_at} if req.read_at else {})})
+    except FileNotFoundError:
+        raise HTTPException(404, "论文不存在")
+    return {"status": fm.get("status"), "read_at": fm.get("read_at")}
+
+
+@app.post("/api/ingest")
+async def ingest(req: IngestRequest):
+    try:
+        pid = await run_in_threadpool(ingest_arxiv, req.target)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"paper_id": pid}
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile = File(...)):
+    data = await file.read()
+    try:
+        pid = await run_in_threadpool(ingest_upload, file.filename or "upload.pdf", data)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"paper_id": pid}
+
+
+@app.post("/api/translate")
+async def translate(req: TranslateRequest):
+    blocks = [b.model_dump() for b in req.blocks]
+    try:
+        result = await translate_blocks(req.paper_id, blocks)
+    except llm.LLMError as e:
+        raise HTTPException(400, str(e))
+    return {"translations": result}
+
+
+@app.get("/api/settings")
+def get_settings():
+    return public_settings()
+
+
+@app.post("/api/settings")
+def set_settings(req: SettingsRequest):
+    return save_settings(req.model_dump())
+
+
+@app.post("/api/settings/test")
+async def test_settings():
+    try:
+        return await llm.test_connection()
+    except llm.LLMError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/chat")
+async def chat(req: ChatRequest):
+    try:
+        title, text = vault.paper_context(req.paper_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "论文不存在")
+
+    quotes = "\n\n".join(
+        f"[引用{' p.' + str(q.page) if q.page else ''}]\n{q.text}" for q in req.quotes if q.text.strip()
+    )
+    system = f"""你是论文精读助手，正在帮助用户理解这篇论文。
+
+论文标题：{title}
+
+论文全文（带页码标记）：
+{text}
+"""
+    if quotes:
+        system += f"\n\n用户在当前对话中选中的原文片段：\n{quotes}"
+
+    system += """
+
+回答规则：
+1. 只基于上面给出的论文内容和用户引用作答；论文没有说明的，明确说“论文没有说明”，不要补脑。
+2. 引用具体结论或数字时标注页码，如 [p.7]；提到章节时写 §3.3。
+3. 中文回答，术语保留英文原文（首次出现给中文解释）。
+4. 先给结论，再给依据；不要大段复述原文。
+5. 如果用户问“这段什么意思”，先解释字面含义，再说明它在论文论证中的作用。
+"""
+
+    msgs = [m.model_dump() for m in req.messages][-12:]
+
+    async def events():
+        try:
+            async for delta in llm.stream(system, msgs, max_tokens=3000):
+                yield "data: " + json.dumps({"delta": delta}, ensure_ascii=False) + "\n\n"
+            yield "data: " + json.dumps({"done": True}) + "\n\n"
+        except llm.LLMError as e:
+            yield "data: " + json.dumps({"error": str(e)}, ensure_ascii=False) + "\n\n"
+        except Exception as e:  # noqa: BLE001
+            yield "data: " + json.dumps({"error": f"生成失败：{e}"}, ensure_ascii=False) + "\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+if DIST.exists():
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+
+@app.get("/{path:path}")
+def spa(path: str):
+    if path.startswith("api/"):
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    index = DIST / "index.html"
+    if index.exists():
+        return FileResponse(index)
+    return JSONResponse(
+        {"detail": "前端尚未构建。开发模式请运行 frontend 的 npm run dev；生产模式先 npm run build。"},
+        status_code=404,
+    )

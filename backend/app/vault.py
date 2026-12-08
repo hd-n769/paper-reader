@@ -1,0 +1,276 @@
+import json
+import re
+from datetime import date, datetime
+from pathlib import Path
+
+import yaml
+
+from .config import VAULT
+
+SOURCES = VAULT / "10 Sources"
+PAGE_RE = re.compile(r"<!--\s*page:\s*(\d+)\s*-->")
+FM_RE = re.compile(r"^---\n(.*?)\n---\n?", re.S)
+
+
+def jsonable(value):
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: jsonable(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [jsonable(v) for v in value]
+    return value
+
+
+def read_frontmatter(text: str) -> tuple[dict, str]:
+    m = FM_RE.match(text)
+    if not m:
+        return {}, text
+    try:
+        data = yaml.safe_load(m.group(1)) or {}
+    except yaml.YAMLError:
+        data = {}
+    return jsonable(data), text[m.end():]
+
+
+def find_paper(paper_id: str) -> Path:
+    folder = (SOURCES / paper_id).resolve()
+    if SOURCES.resolve() not in folder.parents or not folder.is_dir():
+        raise FileNotFoundError(paper_id)
+    return folder
+
+
+def note_path(folder: Path) -> Path:
+    preferred = folder / f"{folder.name}.md"
+    if preferred.exists():
+        return preferred
+    for p in folder.glob("*.md"):
+        if p.name not in {"paper.md", "digest.md"}:
+            return p
+    raise FileNotFoundError(f"笔记不存在: {folder}")
+
+
+def meta_path(folder: Path) -> Path:
+    return folder / "meta.json"
+
+
+def load_meta(folder: Path) -> dict:
+    try:
+        return json.loads(meta_path(folder).read_text("utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def list_papers() -> list[dict]:
+    if not SOURCES.exists():
+        return []
+    papers = []
+    for folder in sorted(SOURCES.iterdir(), reverse=True):
+        if not folder.is_dir():
+            continue
+        try:
+            note = note_path(folder)
+        except FileNotFoundError:
+            continue
+        meta, _ = read_frontmatter(note.read_text("utf-8", "replace"))
+        parse = (load_meta(folder).get("parse") or {})
+        papers.append(
+            {
+                "id": folder.name,
+                "title": meta.get("title") or folder.name,
+                "title_zh": meta.get("title_zh") or "",
+                "authors": meta.get("authors") or [],
+                "published": str(meta.get("published") or ""),
+                "arxiv": meta.get("arxiv") or "",
+                "topics": meta.get("topic") or [],
+                "type": meta.get("type") or "",
+                "maturity": meta.get("maturity") or "",
+                "status": meta.get("status") or "inbox",
+                "relevance": meta.get("relevance"),
+                "read_at": str(meta.get("read_at") or ""),
+                "pages": parse.get("pages"),
+                "quality": parse.get("quality"),
+                "has_pdf": (folder / "paper.pdf").exists(),
+            }
+        )
+    papers.sort(key=lambda p: (p["published"] or "", p["read_at"] or ""), reverse=True)
+    return papers
+
+
+def _clean_page_headers(text: str) -> str:
+    lines = [line.rstrip() for line in text.splitlines()]
+    removed = 0
+    while lines and removed < 3:
+        line = lines[0].strip()
+        if not line:
+            lines.pop(0)
+            continue
+        if re.match(r"^(?:#{1,6}\s*)?\d+\s+[A-Z]\.\s+[A-Za-z].*et al\.$", line) or re.match(
+            r"^(?:#{1,6}\s*)?[A-Z][A-Za-z\-–— ,:]{8,}\s+\d+$", line
+        ):
+            lines.pop(0)
+            removed += 1
+            continue
+        break
+    return "\n".join(lines)
+
+
+def _is_special_start(line: str) -> bool:
+    s = line.lstrip()
+    return bool(
+        s.startswith(("#", "```", "$$", "|", "!["))
+        or re.match(r"^([-*+]|\d+\.)\s+", s)
+    )
+
+
+def parse_pages(md: str) -> list[tuple[int, str]]:
+    md = re.sub(r"^<!--[^>]*-->\s*", "", md)
+    parts = PAGE_RE.split(md)
+    pages: list[tuple[int, str]] = []
+    if len(parts) == 1:
+        pages.append((1, parts[0]))
+    else:
+        # parts = [before, page, text, page, text...]
+        for i in range(1, len(parts), 2):
+            pages.append((int(parts[i]), parts[i + 1]))
+    return [(n, _clean_page_headers(t)) for n, t in pages]
+
+
+def parse_blocks(md: str) -> list[dict]:
+    blocks: list[dict] = []
+    for page, text in parse_pages(md):
+        lines = text.splitlines()
+        i = 0
+        idx = 0
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip():
+                i += 1
+                continue
+            start = i
+            kind = "paragraph"
+            s = line.lstrip()
+            if s.startswith("#"):
+                kind = "heading"
+                i += 1
+            elif s.startswith("```"):
+                kind = "code"
+                i += 1
+                while i < len(lines) and not lines[i].lstrip().startswith("```"):
+                    i += 1
+                i = min(i + 1, len(lines))
+            elif s.startswith("$$"):
+                kind = "math"
+                i += 1
+                while i < len(lines) and "$$" not in lines[i]:
+                    i += 1
+                i = min(i + 1, len(lines))
+            elif s.startswith("|"):
+                kind = "table"
+                i += 1
+                while i < len(lines):
+                    if lines[i].lstrip().startswith("|"):
+                        i += 1
+                    elif not lines[i].strip() and i + 1 < len(lines) and lines[i + 1].lstrip().startswith("|"):
+                        i += 1
+                    else:
+                        break
+            elif s.startswith("!["):
+                kind = "image"
+                i += 1
+            elif re.match(r"^([-*+]|\d+\.)\s+", s):
+                kind = "list"
+                i += 1
+                while i < len(lines):
+                    nxt = lines[i]
+                    if not nxt.strip():
+                        break
+                    if _is_special_start(nxt) and not re.match(r"^([-*+]|\d+\.)\s+", nxt.lstrip()):
+                        break
+                    i += 1
+            else:
+                i += 1
+                while i < len(lines) and lines[i].strip() and not _is_special_start(lines[i]):
+                    i += 1
+
+            body = "\n".join(lines[start:i]).strip()
+            if not body:
+                continue
+            idx += 1
+            level = 0
+            if kind == "heading":
+                level = len(body) - len(body.lstrip("#"))
+            blocks.append(
+                {
+                    "id": f"p{page}-{idx}",
+                    "page": page,
+                    "kind": kind,
+                    "level": level,
+                    "text": body,
+                }
+            )
+    return blocks
+
+
+def outline(blocks: list[dict]) -> list[dict]:
+    out = []
+    for b in blocks:
+        if b["kind"] == "heading" and 1 <= b["level"] <= 3:
+            text = re.sub(r"^#+\s*", "", b["text"]).strip().strip("*").strip()
+            # 解析器偶尔会把行间公式识别成标题，过滤掉这类“标题”
+            if "=" in text or sum(text.count(ch) for ch in "_Γγπ≤⪯→") >= 3:
+                continue
+            if not text:
+                continue
+            out.append({"id": b["id"], "text": text, "level": b["level"], "page": b["page"]})
+    return out
+
+
+def paper_detail(paper_id: str) -> dict:
+    folder = find_paper(paper_id)
+    note = note_path(folder)
+    fm, body = read_frontmatter(note.read_text("utf-8", "replace"))
+    pdf = folder / "paper.pdf"
+    full = folder / "paper.md"
+    md = full.read_text("utf-8", "replace") if full.exists() else body
+    blocks = parse_blocks(md)
+    return {
+        "paper": {
+            **fm,
+            "topics": fm.get("topic") or [],
+            "id": paper_id,
+            "folder": str(folder),
+            "has_pdf": pdf.exists(),
+            "pdf_size": pdf.stat().st_size if pdf.exists() else 0,
+            "meta": load_meta(folder),
+            "body": body,
+        },
+        "blocks": blocks,
+        "outline": outline(blocks),
+    }
+
+
+def paper_context(paper_id: str, limit: int = 60000) -> tuple[str, str]:
+    folder = find_paper(paper_id)
+    fm, _ = read_frontmatter(note_path(folder).read_text("utf-8", "replace"))
+    full = folder / "paper.md"
+    text = full.read_text("utf-8", "replace") if full.exists() else ""
+    text = re.sub(r"^<!--[^>]*-->\s*", "", text)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "[图]", text)
+    title = fm.get("title") or paper_id
+    if len(text) > limit:
+        head = int(limit * 0.7)
+        tail = limit - head
+        text = text[:head] + "\n\n...[中间内容因长度省略]...\n\n" + text[-tail:]
+    return title, text
+
+
+def save_note_meta(paper_id: str, patch: dict) -> dict:
+    folder = find_paper(paper_id)
+    note = note_path(folder)
+    text = note.read_text("utf-8", "replace")
+    fm, body = read_frontmatter(text)
+    fm.update(patch)
+    dumped = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False).strip()
+    note.write_text(f"---\n{dumped}\n---\n{body}", "utf-8")
+    return fm

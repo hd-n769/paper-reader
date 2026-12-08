@@ -1,0 +1,443 @@
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import {
+  ArrowLeft,
+  Bot,
+  Check,
+  Copy,
+  ExternalLink,
+  FileWarning,
+  Languages,
+  Loader2,
+  PanelRightOpen,
+  Quote as QuoteIcon,
+  Settings2,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import type { Block, PaperDetail, Quote, Settings } from "../types";
+import Markdown from "../components/Markdown";
+import Outline from "../components/Outline";
+import AiSidebar from "../components/AiSidebar";
+
+type Props = {
+  settings: Settings | null;
+  onSettings: () => void;
+  onSettingsChange: (s: Settings) => void;
+};
+
+type Mode = "original" | "bilingual" | "translated";
+type Selection = { text: string; page?: number; x: number; y: number };
+
+const SKIP_TRANSLATE = new Set(["code", "math", "image"]);
+
+export default function Reader({ settings, onSettings }: Props) {
+  const { id = "" } = useParams();
+  const paperId = decodeURIComponent(id);
+  const nav = useNavigate();
+
+  const [detail, setDetail] = useState<PaperDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [mode, setMode] = useState<Mode>(() => (localStorage.getItem("pr-mode") as Mode) || "bilingual");
+  const [translations, setTranslations] = useState<Record<string, string>>({});
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 1180);
+  const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [toast, setToast] = useState("");
+  const [scrollPct, setScrollPct] = useState(0);
+  const [reparsing, setReparsing] = useState<string | null>(null);
+
+  const articleRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const cancelTranslate = useRef(false);
+  const autoTranslate = useRef(false);
+  const scrollTimer = useRef<number | null>(null);
+
+  const load = () => {
+    setLoading(true);
+    setError("");
+    api
+      .paper(paperId)
+      .then((d) => {
+        setDetail(d);
+        setTranslations(d.translations || {});
+      })
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(load, [paperId]);
+
+  useEffect(() => {
+    localStorage.setItem("pr-mode", mode);
+  }, [mode]);
+
+  const notify = (message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(""), 6000);
+  };
+
+  const addQuote = (text: string, page?: number) => {
+    const clean = text.replace(/^#{1,6}\s*/gm, "").trim().slice(0, 2000);
+    if (!clean) return;
+    setQuotes((prev) => {
+      if (prev.some((q) => q.text === clean)) return prev;
+      return [...prev, { text: clean, page }].slice(-6);
+    });
+    setSidebarOpen(true);
+    setSelection(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const translateOne = async (block: Block) => {
+    try {
+      const res = await api.translate(paperId, [block]);
+      setTranslations((prev) => ({ ...prev, ...res.translations }));
+    } catch (e: any) {
+      notify(e.message || "翻译失败");
+    }
+  };
+
+  const pendingBlocks = () =>
+    detail
+      ? detail.blocks.filter((b) => !SKIP_TRANSLATE.has(b.kind) && !translations[b.id] && b.text.trim())
+      : [];
+
+  const runTranslation = async (blocks: Block[]) => {
+    if (!blocks.length || progress) return;
+    cancelTranslate.current = false;
+    let done = 0;
+    setProgress({ done, total: blocks.length });
+    try {
+      for (let i = 0; i < blocks.length; i += 6) {
+        if (cancelTranslate.current) break;
+        const batch = blocks.slice(i, i + 6);
+        const res = await api.translate(paperId, batch);
+        setTranslations((prev) => ({ ...prev, ...res.translations }));
+        done += batch.length;
+        setProgress({ done: Math.min(done, blocks.length), total: blocks.length });
+      }
+    } catch (e: any) {
+      notify(e.message || "翻译中断");
+    } finally {
+      setProgress(null);
+      cancelTranslate.current = false;
+    }
+  };
+
+  const translateAll = async () => {
+    const pending = pendingBlocks();
+    if (pending.length === 0) {
+      notify("所有段落都已翻译。");
+      return;
+    }
+    await runTranslation(pending);
+  };
+
+  // 切换“双语/译文”时先把当前屏幕内的段落翻译出来，避免按钮看起来没反应
+  const translateVisible = async (fallback = true) => {
+    if (!detail || progress) return;
+    const pending = pendingBlocks();
+    if (pending.length === 0) return;
+    const container = scrollRef.current;
+    let visible = pending;
+    if (container) {
+      const box = container.getBoundingClientRect();
+      visible = pending.filter((b) => {
+        const el = document.getElementById(b.id);
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.bottom > box.top && rect.top < box.bottom;
+      });
+    }
+    if (visible.length === 0) {
+      if (!fallback) return;
+      visible = pending.slice(0, 12);
+    }
+    await runTranslation(visible.slice(0, 24));
+  };
+
+  const selectMode = (next: Mode) => {
+    setMode(next);
+    autoTranslate.current = next !== "original";
+    if (next !== "original") {
+      window.setTimeout(() => void translateVisible(true), 80);
+    }
+  };
+
+  const onMouseUp = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !articleRef.current) {
+      setSelection(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!articleRef.current.contains(range.commonAncestorContainer)) return;
+    const text = sel.toString().trim();
+    if (text.length < 2) return;
+    const rect = range.getBoundingClientRect();
+    const node = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+    const block = node?.closest("[data-block-id]") as HTMLElement | null;
+    setSelection({
+      text: text.slice(0, 4000),
+      page: block?.dataset.page ? Number(block.dataset.page) : undefined,
+      x: rect.left + rect.width / 2,
+      y: rect.top,
+    });
+  };
+
+  useEffect(() => {
+    const hide = () => setSelection(null);
+    document.addEventListener("mousedown", hide);
+    return () => document.removeEventListener("mousedown", hide);
+  }, []);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    setScrollPct(max > 0 ? Math.min(100, (el.scrollTop / max) * 100) : 0);
+    if (!autoTranslate.current || progress) return;
+    if (scrollTimer.current) window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = window.setTimeout(() => void translateVisible(false), 700);
+  };
+
+  const toggleArchive = async () => {
+    if (!detail) return;
+    const target = detail.paper.status === "archived" ? "digested" : "archived";
+    try {
+      await api.status(paperId, target, new Date().toISOString().slice(0, 10));
+      setDetail({ ...detail, paper: { ...detail.paper, status: target } });
+      notify(target === "archived" ? "已归档。" : "已取消归档。");
+    } catch (e: any) {
+      notify(e.message || "更新失败");
+    }
+  };
+
+  const reparse = async (engine: "pymupdf" | "mineru") => {
+    setReparsing(engine);
+    try {
+      await api.reparse(paperId, engine);
+      load();
+      notify(engine === "mineru" ? "MinerU 解析完成。" : "重新解析完成。");
+    } catch (e: any) {
+      notify(e.message || "解析失败");
+    } finally {
+      setReparsing(null);
+    }
+  };
+
+  const outline = useMemo(() => detail?.outline || [], [detail]);
+
+  if (loading) {
+    return (
+      <div className="reader-loading">
+        <Loader2 className="spin" size={22} /> 正在加载论文…
+      </div>
+    );
+  }
+
+  if (error || !detail) {
+    return (
+      <div className="reader-loading">
+        <TriangleAlert size={22} />
+        <div>{error || "论文不存在"}</div>
+        <Link className="btn ghost" to="/">
+          返回论文库
+        </Link>
+      </div>
+    );
+  }
+
+  const quality = detail.paper.meta?.parse?.quality;
+
+  return (
+    <div className="reader">
+      <div className="progress-line" style={{ width: `${scrollPct}%` }} />
+
+      <header className="reader-top">
+        <Link className="icon-btn" to="/" title="返回">
+          <ArrowLeft size={18} />
+        </Link>
+
+        <div className="reader-title">
+          <div className="rt-main">{detail.paper.title_zh || detail.paper.title}</div>
+          <div className="rt-sub">
+            {detail.paper.authors?.slice(0, 3).join(", ")}
+            {detail.paper.published ? ` · ${detail.paper.published}` : ""}
+            {detail.paper.pages ? ` · ${detail.paper.pages} 页` : ""}
+          </div>
+        </div>
+
+        <div className="reader-actions">
+          <div className="segmented">
+            {(["original", "bilingual", "translated"] as Mode[]).map((m) => (
+              <button key={m} className={mode === m ? "active" : ""} onClick={() => selectMode(m)}>
+                {m === "original" ? "原文" : m === "bilingual" ? "双语" : "译文"}
+              </button>
+            ))}
+          </div>
+
+          {progress ? (
+            <button className="btn ghost sm" onClick={() => (cancelTranslate.current = true)}>
+              <Loader2 className="spin" size={14} />
+              {progress.done}/{progress.total} · 停止
+            </button>
+          ) : (
+            <button className="btn ghost sm" onClick={translateAll} disabled={!detail.blocks.length}>
+              <Languages size={15} /> 翻译全文
+            </button>
+          )}
+
+          <button
+            className={`btn ghost sm ${detail.paper.status === "archived" ? "is-archived" : ""}`}
+            onClick={toggleArchive}
+            title="归档 / 取消归档"
+          >
+            <Check size={15} />
+            {detail.paper.status === "archived" ? "已归档" : "标为已读"}
+          </button>
+
+          <a className="icon-btn" href={`/api/papers/${encodeURIComponent(paperId)}/pdf`} target="_blank" rel="noreferrer" title="打开 PDF">
+            <ExternalLink size={17} />
+          </a>
+
+          {!sidebarOpen && (
+            <button className="icon-btn" onClick={() => setSidebarOpen(true)} title="AI 助手">
+              <PanelRightOpen size={18} />
+            </button>
+          )}
+          <button className="icon-btn" onClick={onSettings} title="模型设置">
+            <Settings2 size={17} />
+          </button>
+        </div>
+      </header>
+
+      {quality === "low" && (
+        <div className="quality-bar">
+          <FileWarning size={15} />
+          解析质量偏低，公式/表格可能缺失。建议用 MinerU 重新解析后再翻译。
+          <button className="link-btn" onClick={() => reparse("pymupdf")} disabled={!!reparsing}>
+            {reparsing === "pymupdf" ? "解析中…" : "重新解析"}
+          </button>
+          <button className="link-btn" onClick={() => reparse("mineru")} disabled={!!reparsing}>
+            {reparsing === "mineru" ? "MinerU 解析中…" : "用 MinerU 解析"}
+          </button>
+        </div>
+      )}
+
+      <div className={`reader-body ${sidebarOpen ? "with-ai" : ""}`}>
+        <Outline paper={detail.paper} outline={outline} />
+
+        <main className="paper-scroll" ref={scrollRef} onScroll={onScroll}>
+          <article className="paper" ref={articleRef} onMouseUp={onMouseUp}>
+            {detail.blocks.map((b, i) => {
+              const newPage = i === 0 || detail.blocks[i - 1].page !== b.page;
+              const translated = translations[b.id];
+              const showOriginal = mode !== "translated" || !translated;
+              const showTranslation =
+                mode !== "original" && !!translated && translated.trim() !== b.text.trim();
+              return (
+                <Fragment key={b.id}>
+                  {newPage && <div className="page-sep">第 {b.page} 页</div>}
+                  <div
+                    id={b.id}
+                    data-block-id={b.id}
+                    data-page={b.page}
+                    className={`block block-${b.kind} ${showTranslation ? "has-translation" : ""}`}
+                  >
+                    <div className="block-actions">
+                      {!SKIP_TRANSLATE.has(b.kind) && (
+                        <button onClick={() => translateOne(b)} title={translated ? "重新翻译" : "翻译本段"}>
+                          <Languages size={13} />
+                          {translated ? "重译" : "译"}
+                        </button>
+                      )}
+                      <button onClick={() => addQuote(b.text, b.page)} title="引用到 AI">
+                        <QuoteIcon size={13} />
+                      </button>
+                    </div>
+
+                    {mode === "translated" && !translated && !SKIP_TRANSLATE.has(b.kind) && (
+                      <div className="untranslated">
+                        <span>未翻译</span>
+                        <button onClick={() => translateOne(b)}>翻译本段</button>
+                      </div>
+                    )}
+                    {showOriginal && (
+                      <div className="block-original">
+                        <Markdown paperId={paperId}>{b.text}</Markdown>
+                      </div>
+                    )}                    {showTranslation && (
+                      <div className="block-translation">
+                        <span className="tr-mark">译</span>
+                        <Markdown paperId={paperId}>{translated}</Markdown>
+                      </div>
+                    )}
+                  </div>
+                </Fragment>
+              );
+            })}
+            {detail.blocks.length === 0 && (
+              <div className="empty">
+                <TriangleAlert size={22} /> 没有解析到正文，可能 PDF 是扫描件。
+              </div>
+            )}
+            <div className="paper-end">— 全文完 —</div>
+          </article>
+        </main>
+
+        <AiSidebar
+          key={paperId}
+          paperId={paperId}
+          title={detail.paper.title_zh || detail.paper.title}
+          quotes={quotes}
+          onRemoveQuote={(i) => setQuotes((q) => q.filter((_, idx) => idx !== i))}
+          onClearQuotes={() => setQuotes([])}
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
+          settings={settings}
+          onOpenSettings={onSettings}
+        />
+      </div>
+
+      {selection && (
+        <div
+          className="selection-toolbar"
+          style={{ left: selection.x, top: selection.y }}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
+          <button onClick={() => addQuote(selection.text, selection.page)}>
+            <QuoteIcon size={14} /> 引用到 AI
+          </button>
+          <button
+            onClick={() => {
+              navigator.clipboard.writeText(selection.text);
+              notify("已复制。");
+              setSelection(null);
+            }}
+          >
+            <Copy size={14} /> 复制
+          </button>
+          <button className="close" onClick={() => setSelection(null)}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+
+      {!sidebarOpen && (
+        <button className="ai-fab" onClick={() => setSidebarOpen(true)} title="打开 AI 助手">
+          <Bot size={18} />
+        </button>
+      )}
+    </div>
+  );
+}
