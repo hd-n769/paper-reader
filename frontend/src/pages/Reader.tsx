@@ -369,12 +369,26 @@ export default function Reader({ settings, onSettings }: Props) {
                     )}
                     {showOriginal && (
                       <div className="block-original">
-                        <Markdown paperId={paperId}>{b.text}</Markdown>
+                        {b.kind === "figure_text" ? (
+                          <div className="figuretext-card">
+                            <div className="figuretext-label">图中文字（自动识别）</div>
+                            <div className="figuretext-body">{b.text}</div>
+                          </div>
+                        ) : (
+                          <Markdown paperId={paperId}>{b.text}</Markdown>
+                        )}
                       </div>
-                    )}                    {showTranslation && (
+                    )}
+                    {showTranslation && (
                       <div className="block-translation">
                         <span className="tr-mark">译</span>
-                        <Markdown paperId={paperId}>{translated}</Markdown>
+                        {b.kind === "figure_text" ? (
+                          <div className="figuretext-card">
+                            <div className="figuretext-body">{translated}</div>
+                          </div>
+                        ) : (
+                          <Markdown paperId={paperId}>{translated}</Markdown>
+                        )}
                       </div>
                     )}
                   </div>

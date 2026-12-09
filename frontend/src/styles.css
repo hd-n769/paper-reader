@@ -838,6 +838,28 @@ button.model-status:hover {
   text-decoration: underline;
 }
 
+.figuretext-card {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+.figuretext-label {
+  font-family: "Avenir Next", "PingFang SC", sans-serif;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  margin-bottom: 7px;
+}
+.figuretext-body {
+  font-family: "SF Mono", ui-monospace, Menlo, "PingFang SC", monospace;
+  font-size: 12.5px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #2b3340;
+}
+
 /* paper typography */
 .markdown {
   font-family: "Iowan Old Style", "Palatino Linotype", "Songti SC", "Noto Serif SC", Georgia, serif;

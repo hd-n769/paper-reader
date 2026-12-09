@@ -118,7 +118,7 @@ def _clean_page_headers(text: str) -> str:
 def _is_special_start(line: str) -> bool:
     s = line.lstrip()
     return bool(
-        s.startswith(("#", "```", "$$", "|", "!["))
+        s.startswith(("#", "```", "$$", "|", "![", "<!--"))
         or re.match(r"^([-*+]|\d+\.)\s+", s)
     )
 
@@ -150,6 +150,33 @@ def parse_blocks(md: str) -> list[dict]:
             start = i
             kind = "paragraph"
             s = line.lstrip()
+            if "<!-- Start of picture text" in s:
+                # pymupdf4llm 把 PDF 图片里的文字抽成 <!-- Start/End of picture text --> 块，
+                # 通常是 q/e/r 之类的交互记录；单独成块并保留换行，否则是一团挤在一起的文字。
+                rest = s.split("<!-- Start of picture text -->", 1)[-1]
+                buf = [rest.strip()] if rest.strip() else []
+                i += 1
+                while i < len(lines):
+                    ln = lines[i]
+                    if "<!-- End of picture text" in ln:
+                        head = ln.split("<!-- End of picture text")[0]
+                        if head.strip():
+                            buf.append(head.strip())
+                        i += 1
+                        break
+                    buf.append(ln.strip())
+                    i += 1
+                body = "\n".join(x for x in buf if x).replace("<br>", "\n")
+                body = re.sub(r"<!--.*?-->", "", body, flags=re.S).strip()
+                if body:
+                    idx += 1
+                    blocks.append(
+                        {"id": f"p{page}-{idx}", "page": page, "kind": "figure_text", "level": 0, "text": body}
+                    )
+                continue
+            if s.startswith("<!--"):
+                i += 1
+                continue
             if s.startswith("#"):
                 kind = "heading"
                 i += 1
@@ -194,6 +221,7 @@ def parse_blocks(md: str) -> list[dict]:
                     i += 1
 
             body = "\n".join(lines[start:i]).strip()
+            body = re.sub(r"<!--.*?-->", "", body, flags=re.S).strip()
             if not body:
                 continue
             idx += 1

@@ -19,7 +19,7 @@ export type Paper = {
 export type Block = {
   id: string;
   page: number;
-  kind: "heading" | "paragraph" | "list" | "table" | "code" | "math" | "image";
+  kind: "heading" | "paragraph" | "list" | "table" | "code" | "math" | "image" | "figure_text";
   level: number;
   text: string;
 };
