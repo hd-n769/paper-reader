@@ -853,11 +853,12 @@ button.model-status:hover {
 }
 .figuretext-body {
   font-family: "SF Mono", ui-monospace, Menlo, "PingFang SC", monospace;
-  font-size: 12.5px;
-  line-height: 1.8;
+  font-size: 13.5px;
+  line-height: 1.85;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: #2b3340;
+  color: #141a22;
+  font-weight: 500;
 }
 
 /* paper typography */
