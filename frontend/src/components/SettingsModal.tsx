@@ -16,6 +16,7 @@ export default function SettingsModal({ open, settings, onClose, onSaved }: Prop
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [temperature, setTemperature] = useState(0.2);
+  const [autoTranslateJump, setAutoTranslateJump] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -25,6 +26,7 @@ export default function SettingsModal({ open, settings, onClose, onSaved }: Prop
     setBaseUrl(settings?.base_url || "");
     setModel(settings?.model || "");
     setTemperature(settings?.temperature ?? 0.2);
+    setAutoTranslateJump(settings?.auto_translate_jump !== false);
     setApiKey("");
     setMessage(null);
   }, [open, settings]);
@@ -40,6 +42,7 @@ export default function SettingsModal({ open, settings, onClose, onSaved }: Prop
         base_url: baseUrl,
         model,
         temperature,
+        auto_translate_jump: autoTranslateJump,
         ...(apiKey ? { api_key: apiKey } : {}),
       });
       onSaved(saved);
@@ -124,6 +127,15 @@ export default function SettingsModal({ open, settings, onClose, onSaved }: Prop
               value={temperature}
               onChange={(e) => setTemperature(Number(e.target.value))}
             />
+          </label>
+
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={autoTranslateJump}
+              onChange={(e) => setAutoTranslateJump(e.target.checked)}
+            />
+            <span>点击引用跳转后自动翻译目标段落</span>
           </label>
         </div>
 

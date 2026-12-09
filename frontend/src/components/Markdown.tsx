@@ -4,17 +4,23 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import { assetUrl } from "../api";
+import type { CitationTarget } from "../types";
 
 type Props = {
   children: string;
   paperId?: string;
   compact?: boolean;
-  onCitation?: (page: number) => void;
+  onCitation?: (target: CitationTarget) => void;
 };
 
-// 把 [p.7] / (p.7) 这类页码引用变成可点击的站内跳转链接
+// 把引用标记变成可点击的站内跳转链接：
+//   [p.7] / (p.7)          → 整页
+//   [p3-2]                 → 第 3 页第 2 块
+//   [p3-2..p3-4]           → 连续多块范围
 function linkifyCitations(src: string): string {
   return src
+    .replace(/\[(p\d+-\d+)\.\.p(\d+)-(\d+)\]/g, "[$1..p$2-$3](#blk-$1..p$2-$3)")
+    .replace(/\[(p\d+-\d+)\]/g, "[$1](#blk-$1)")
     .replace(/\[p\.(\d+)\]/g, "[p.$1](#paper-p$1)")
     .replace(/\(p\.(\d+)\)/g, "[p.$1](#paper-p$1)");
 }
@@ -39,16 +45,20 @@ export default function Markdown({ children, paperId, compact, onCitation }: Pro
         rehypePlugins={[rehypeRaw, rehypeKatex]}
         components={{
           a: ({ href, children }) => {
-            const m = /^#paper-p(\d+)$/.exec(href || "");
-            if (m && onCitation) {
+            const pageM = /^#paper-p(\d+)$/.exec(href || "");
+            const blkM = /^#blk-(p\d+-\d+)(?:\.\.p(\d+)-(\d+))?$/.exec(href || "");
+            if (onCitation && (pageM || blkM)) {
+              const target: CitationTarget = blkM
+                ? { block: blkM[1], end: blkM[2] ? `${blkM[2]}-${blkM[3]}` : undefined }
+                : { page: Number(pageM![1]) };
               return (
                 <a
-                  href={`#paper-p${m[1]}`}
+                  href={href}
                   className="citation-link"
-                  title={`跳到第 ${m[1]} 页`}
+                  title={blkM ? `跳到块 ${blkM[1]}${blkM[2] ? ` → ${blkM[2]}-${blkM[3]}` : ""}` : `跳到第 ${pageM![1]} 页`}
                   onClick={(e) => {
                     e.preventDefault();
-                    onCitation(Number(m[1]));
+                    onCitation(target);
                   }}
                 >
                   {children}

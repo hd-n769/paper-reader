@@ -18,6 +18,7 @@ DEFAULT_SETTINGS = {
     "model": "deepseek-chat",
     "api_key": "",
     "temperature": 0.2,
+    "auto_translate_jump": True,
 }
 
 _lock = threading.Lock()
@@ -52,7 +53,7 @@ def public_settings() -> dict:
 def save_settings(patch: dict) -> dict:
     with _lock:
         s = load_settings()
-        for k in ("protocol", "base_url", "model", "temperature"):
+        for k in ("protocol", "base_url", "model", "temperature", "auto_translate_jump"):
             if patch.get(k) is not None:
                 s[k] = patch[k]
         if patch.get("api_key"):

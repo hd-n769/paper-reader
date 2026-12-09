@@ -312,10 +312,17 @@ def paper_context(paper_id: str, limit: int = 60000) -> tuple[str, str]:
     folder = find_paper(paper_id)
     fm, _ = read_frontmatter(note_path(folder).read_text("utf-8", "replace"))
     full = folder / "paper.md"
-    text = full.read_text("utf-8", "replace") if full.exists() else ""
-    text = re.sub(r"^<!--[^>]*-->\s*", "", text)
-    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "[图]", text)
     title = fm.get("title") or paper_id
+    if full.exists():
+        # 块号标注的全文：模型引用时可以精确到块（如 [p3-2]、范围 [p3-2..p3-4]），
+        # 前端点击引用直接跳到对应块，比整页粒度具体得多
+        parts = []
+        for b in parse_blocks(full.read_text("utf-8", "replace")):
+            t = re.sub(r"!\[[^\]]*\]\([^)]*\)", "[图]", b["text"])
+            parts.append(f"⟦{b['id']}⟧ {t}")
+        text = "\n\n".join(parts)
+    else:
+        _, text = read_frontmatter(note_path(folder).read_text("utf-8", "replace"))
     if len(text) > limit:
         head = int(limit * 0.7)
         tail = limit - head

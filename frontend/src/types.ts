@@ -33,6 +33,7 @@ export type Settings = {
   temperature: number;
   has_key: boolean;
   vault: string;
+  auto_translate_jump?: boolean;
 };
 
 export type PaperDetail = {
@@ -46,3 +47,6 @@ export type PaperDetail = {
 export type Quote = { text: string; page?: number | null };
 
 export type ChatMsg = { role: "user" | "assistant"; content: string };
+
+/** AI 回答里的引用目标：精确到块（可带范围），或退化到整页 */
+export type CitationTarget = { page?: number; block?: string; end?: string };

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Bot,
+  List,
   Loader2,
   Quote as QuoteIcon,
   Send,
@@ -10,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { streamChat } from "../api";
-import type { ChatMsg, Quote, Settings } from "../types";
+import type { ChatMsg, CitationTarget, Quote, Settings } from "../types";
 import Markdown from "./Markdown";
 
 type Props = {
@@ -23,7 +24,7 @@ type Props = {
   onClose: () => void;
   settings: Settings | null;
   onOpenSettings: () => void;
-  onJumpToPage?: (page: number) => void;
+  onCitation?: (target: CitationTarget) => void;
   width?: number;
   onResize?: (width: number) => void;
   /** Reader 里点“读完”时递增，触发理解度考核 */
@@ -50,7 +51,7 @@ export default function AiSidebar({
   onClose,
   settings,
   onOpenSettings,
-  onJumpToPage,
+  onCitation,
   width,
   onResize,
   quizTrigger,
@@ -71,6 +72,27 @@ export default function AiSidebar({
   const panelRef = useRef<HTMLElement>(null);
   const dragInfo = useRef<{ startX: number; startW: number } | null>(null);
   const [resizing, setResizing] = useState(false);
+  // 流式输出时仅当用户本来就在底部才自动跟随；往上翻阅时不拽回
+  const stickBottom = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
+  const [showIndex, setShowIndex] = useState(false);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      stickBottom.current = near;
+      setAtBottom(near);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickBottom.current) el.scrollTop = el.scrollHeight;
+  }, [messages, streaming]);
   // 对话内划选浮层：选中 AI 回答的一部分 → 引用到输入框 / 复制
   const [selPopup, setSelPopup] = useState<{ x: number; y: number; text: string } | null>(null);
   // 理解度考核模式：点“读完”触发，会话保持，可手动退出
@@ -159,11 +181,6 @@ export default function AiSidebar({
   }, [messages, storageKey]);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming]);
-
-  useEffect(() => {
     if (!open) return;
     const t = setTimeout(() => textareaRef.current?.focus(), 80);
     return () => clearTimeout(t);
@@ -178,14 +195,21 @@ export default function AiSidebar({
     abortRef.current?.abort();
     abortRef.current = null;
     setStreaming(false);
+    // 手动停止后，空回复不要永远停在“思考中”
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (last?.role === "assistant" && !last.content) {
+        const next = [...prev];
+        next[next.length - 1] = { ...last, content: "（已停止）" };
+        return next;
+      }
+      return prev;
+    });
   };
 
-  const send = async (preset?: string) => {
-    const content = (preset ?? input).trim();
-    if (!content || streaming) return;
-    const history = [...messages, { role: "user" as const, content }];
+  // 用给定历史跑一轮流式回复（send 与重试共用）
+  const runStream = async (history: ChatMsg[]) => {
     setMessages([...history, { role: "assistant", content: "" }]);
-    setInput("");
     setStreaming(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -227,7 +251,45 @@ export default function AiSidebar({
     }
   };
 
+  const send = async (preset?: string) => {
+    const content = (preset ?? input).trim();
+    if (!content || streaming) return;
+    setInput("");
+    await runStream([...messages, { role: "user" as const, content }]);
+  };
+
+  // 最后一条 AI 回复失败（⚠️）时，去掉它并原样重跑上一条提问
+  const retry = async () => {
+    if (streaming || !messages.length) return;
+    const last = messages[messages.length - 1];
+    if (last.role !== "assistant") return;
+    await runStream(messages.slice(0, -1));
+  };
+
   const configured = settings?.protocol === "mock" || !!settings?.has_key;
+
+  // 问答目录：所有用户提问的编号和位置，点击跳转
+  const qNums = new Map<number, number>();
+  messages.forEach((m, i) => {
+    if (m.role === "user") qNums.set(i, qNums.size + 1);
+  });
+  const questions = messages
+    .map((m, i) => ({ m, i }))
+    .filter(({ m }) => m.role === "user");
+
+  const jumpToMsg = (i: number) => {
+    setShowIndex(false);
+    // 主动跳转即暂停跟随，避免流式输出把视线拽走
+    stickBottom.current = false;
+    setAtBottom(false);
+    const el = document.getElementById(`msg-${i}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    el.classList.remove("msg-jump");
+    void el.offsetWidth;
+    el.classList.add("msg-jump");
+    window.setTimeout(() => el.classList.remove("msg-jump"), 2000);
+  };
 
   return (
     <aside
@@ -263,6 +325,14 @@ export default function AiSidebar({
           )}
         </div>
         <div className="ai-head-actions">
+          <button
+            className={`icon-btn ${showIndex ? "active" : ""}`}
+            onClick={() => setShowIndex((v) => !v)}
+            title="问答目录：点击跳到某条问答"
+            disabled={!questions.length}
+          >
+            <List size={16} />
+          </button>
           <button className="icon-btn" onClick={onOpenSettings} title="模型设置">
             <Settings2 size={16} />
           </button>
@@ -282,6 +352,18 @@ export default function AiSidebar({
           </button>
         </div>
       </div>
+
+      {showIndex && questions.length > 0 && (
+        <div className="chat-index">
+          <div className="chat-index-head">问答目录（{questions.length}）</div>
+          {questions.map(({ m, i }, n) => (
+            <button key={i} onClick={() => jumpToMsg(i)}>
+              <span className="q-num">#{n + 1}</span>
+              <span className="q-text">{m.content.replace(/\s+/g, " ").slice(0, 48) || "（空）"}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {!configured && (
         <button className="ai-setup" onClick={onOpenSettings}>
@@ -310,12 +392,14 @@ export default function AiSidebar({
         )}
 
         {messages.map((m, i) => (
-          <div key={i} className={`msg ${m.role}`}>
-            <div className="msg-role">{m.role === "user" ? "你" : "AI"}</div>
+          <div key={i} id={`msg-${i}`} className={`msg ${m.role}`}>
+            <div className="msg-role">
+              {m.role === "user" ? `你 #${qNums.get(i) ?? ""}` : "AI"}
+            </div>
             <div className="msg-body">
               {m.role === "assistant" ? (
                 m.content ? (
-                  <Markdown paperId={paperId} compact onCitation={onJumpToPage}>
+                  <Markdown paperId={paperId} compact onCitation={onCitation}>
                     {m.content}
                   </Markdown>
                 ) : (
@@ -326,9 +410,32 @@ export default function AiSidebar({
               ) : (
                 <div className="user-text">{m.content}</div>
               )}
+              {m.role === "assistant" &&
+                i === messages.length - 1 &&
+                !streaming &&
+                m.content.includes("⚠️") && (
+                  <button className="retry-btn" onClick={() => void retry()} title="用同一份对话历史重新请求">
+                    ↻ 重试
+                  </button>
+                )}
             </div>
           </div>
         ))}
+        {!atBottom && messages.length > 0 && (
+          <div className="scroll-end">
+            <button
+              className="to-bottom"
+              onClick={() => {
+                stickBottom.current = true;
+                setAtBottom(true);
+                const el = scrollRef.current;
+                if (el) el.scrollTop = el.scrollHeight;
+              }}
+            >
+              ↓ 回到底部
+            </button>
+          </div>
+        )}
         {selPopup && (
           <div className="sel-popup" style={{ left: selPopup.x, top: selPopup.y }}>
             <button onClick={quoteSelection} title="以引用格式插入输入框">

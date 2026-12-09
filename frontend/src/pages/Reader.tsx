@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { Block, PaperDetail, Quote, Settings } from "../types";
+import type { Block, CitationTarget, PaperDetail, Quote, Settings } from "../types";
 import Markdown from "../components/Markdown";
 import Outline from "../components/Outline";
 import AiSidebar from "../components/AiSidebar";
@@ -159,7 +159,7 @@ export default function Reader({ settings, onSettings }: Props) {
         setDetail(d);
         setTranslations(d.translations || {});
         const m = /^#p(\d+)$/.exec(window.location.hash);
-        if (m) window.setTimeout(() => jumpToPage(Number(m[1])), 200);
+        if (m) window.setTimeout(() => jumpToCitation({ page: Number(m[1]) }), 200);
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
@@ -270,31 +270,66 @@ export default function Reader({ settings, onSettings }: Props) {
     }
   };
 
-  // 跳到某页第一个块（AI 回答里的 [p.N] 引用、深链 #pN 都走这里）
   const changeAiWidth = useCallback((w: number) => {
     setAiWidth(w);
     localStorage.setItem("pr-ai-width", String(w));
   }, []);
 
-  // 跳到某页第一个块（AI 回答里的 [p.N] 引用、深链 #pN 都走这里），
-  // 并把该页所有块框选高亮，方便一眼看到这一页涉及的全部内容
-  const jumpToPage = useCallback(
-    (page: number) => {
-      const els = document.querySelectorAll<HTMLElement>(`[data-page="${page}"]`);
-      if (!els.length) {
-        notify(`第 ${page} 页不存在`);
-        return;
+  // 跳到引用位置（AI 回答里的块级引用 [p3-2] / 范围 [p3-2..p3-4]、页级 [p.N]、深链 #pN），
+  // 高亮涉及的所有块；设置开启时自动翻译目标范围（未翻译的块）
+  const jumpToCitation = useCallback(
+    (target: CitationTarget) => {
+      let els: HTMLElement[] = [];
+      if (target.block) {
+        const startEl = document.getElementById(target.block);
+        if (!startEl) {
+          notify(`未找到引用位置 ${target.block}`);
+          return;
+        }
+        els = [startEl];
+        if (target.end) {
+          let el = startEl.nextElementSibling as HTMLElement | null;
+          let n = 0;
+          while (el && el.id !== target.end && n < 80) {
+            if (el.classList.contains("block")) els.push(el);
+            el = el.nextElementSibling as HTMLElement | null;
+            n++;
+          }
+          if (el && el.id === target.end) els.push(el);
+        }
+      } else if (target.page) {
+        els = [...document.querySelectorAll<HTMLElement>(`[data-page="${target.page}"]`)];
+        if (!els.length) {
+          notify(`第 ${target.page} 页不存在`);
+          return;
+        }
       }
+      if (!els.length) return;
       els[0].scrollIntoView({ behavior: "smooth", block: "start" });
       els.forEach((el) => {
         el.classList.remove("page-jump");
-        // 强制 reflow，连续两次跳同一页也能重新播放高亮
+        // 强制 reflow，连续两次跳同一位置也能重新播放高亮
         void el.offsetWidth;
         el.classList.add("page-jump");
         window.setTimeout(() => el.classList.remove("page-jump"), 4000);
       });
+      // 自动翻译跳转目标（设置里可关）
+      if (settings?.auto_translate_jump !== false && detail) {
+        const toTranslate = els
+          .map((el) => detail.blocks.find((b) => b.id === el.dataset.blockId))
+          .filter(
+            (b): b is Block =>
+              !!b && !SKIP_TRANSLATE.has(b.kind) && !!b.text.trim() && !translations[b.id],
+          );
+        if (toTranslate.length) {
+          void api
+            .translate(paperId, toTranslate)
+            .then((res) => setTranslations((prev) => ({ ...prev, ...res.translations })))
+            .catch(() => {});
+        }
+      }
     },
-    [],
+    [detail, translations, paperId, settings],
   );
 
   const onMouseUp = () => {
@@ -503,7 +538,7 @@ export default function Reader({ settings, onSettings }: Props) {
           onClose={() => setSidebarOpen(false)}
           settings={settings}
           onOpenSettings={onSettings}
-          onJumpToPage={jumpToPage}
+          onCitation={jumpToCitation}
           width={aiWidth}
           onResize={changeAiWidth}
           quizTrigger={quizTrigger}
