@@ -21,14 +21,8 @@ const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(ma
  * 它自己的问答不写回主助手，两边互不污染。
  */
 export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: Props) {
-  const storageKey = `pr-quick:${paperId}`;
-  const [msgs, setMsgs] = useState<ChatMsg[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(storageKey) || "[]");
-    } catch {
-      return [];
-    }
-  });
+  // 每次打开都是干净的无对话状态：不持久化、不恢复历史，避免旧引用污染新一轮回答
+  const [msgs, setMsgs] = useState<ChatMsg[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -60,10 +54,6 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
   const onDragEnd = () => {
     dragRef.current = null;
   };
-
-  useEffect(() => {
-    localStorage.setItem(storageKey, JSON.stringify(msgs.slice(-30)));
-  }, [msgs, storageKey]);
 
   useEffect(() => {
     const el = scrollRef.current;
