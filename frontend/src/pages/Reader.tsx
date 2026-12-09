@@ -485,7 +485,7 @@ export default function Reader({ settings, onSettings }: Props) {
     const node = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
     const block = node?.closest("[data-block-id]") as HTMLElement | null;
 
-    // 划选译文 → 同步标亮对应原文；划选原文 → 标亮对应译文（块级即时 + 句级精确定位）
+    // 划选译文 → 同步标亮对应原文；划选原文 → 标亮对应译文（直接句级对齐，不先框整块）
     const selBlock = node?.closest(".block") as HTMLElement | null;
     if (selBlock) {
       const inTranslation = !!node?.closest(".block-translation");
@@ -493,29 +493,32 @@ export default function Reader({ settings, onSettings }: Props) {
         ? selBlock.querySelector(".block-original")
         : selBlock.querySelector(".block-translation");
       if (target) {
-        target.classList.remove("sync-flash");
-        void (target as HTMLElement).offsetWidth;
-        target.classList.add("sync-flash");
-        window.setTimeout(() => target.classList.remove("sync-flash"), 2600);
-        // 句级精确对齐：后台调 /api/locate，把高亮缩小到对应句子
+        // 句级精确对齐：后台调 /api/locate，高亮对应句子；对齐失败才退回块级高亮
         const sourceEl = (inTranslation
           ? selBlock.querySelector(".block-translation")
           : selBlock.querySelector(".block-original")) as HTMLElement | null;
-        if (sourceEl) {
-          const myReq = ++locateReq.current;
-          clearSentenceHighlight();
-          // target = 待高亮侧的可见文本（模型直接在里面挑对应片段）
-          void api
-            .locate(visibleText(target as HTMLElement).slice(0, 12000), text)
-            .then((res) => {
-              if (myReq !== locateReq.current || !res.text) return;
-              if (highlightSentence(target as HTMLElement, res.text)) {
-                (target as HTMLElement).classList.remove("sync-flash");
-                window.setTimeout(clearSentenceHighlight, 8000);
-              }
-            })
-            .catch(() => {});
-        }
+        const myReq = ++locateReq.current;
+        clearSentenceHighlight();
+        void api
+          .locate(visibleText(target as HTMLElement).slice(0, 12000), text)
+          .then((res) => {
+            if (myReq !== locateReq.current) return;
+            if (res.text && highlightSentence(target as HTMLElement, res.text)) {
+              window.setTimeout(clearSentenceHighlight, 8000);
+              return;
+            }
+            // 降级：块级高亮
+            target.classList.remove("sync-flash");
+            void (target as HTMLElement).offsetWidth;
+            target.classList.add("sync-flash");
+            window.setTimeout(() => target.classList.remove("sync-flash"), 2600);
+          })
+          .catch(() => {
+            target.classList.remove("sync-flash");
+            void (target as HTMLElement).offsetWidth;
+            target.classList.add("sync-flash");
+            window.setTimeout(() => target.classList.remove("sync-flash"), 2600);
+          });
       }
       // 划选的是译文时不弹引用浮层（引用原文更有意义），只做对照高亮
       if (inTranslation) {
