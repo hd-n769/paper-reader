@@ -57,6 +57,8 @@ type BlockItemProps = {
   onQuote: (text: string, page?: number) => void;
 };
 
+const noTranslate = (b: Block) => SKIP_TRANSLATE.has(b.kind) || !!b.ut;
+
 // memo 化：滚动进度等父级状态更新时，未变化的块不重渲染，避免图片/KaTeX 闪屏
 const BlockItem = memo(function BlockItem({
   block,
@@ -77,7 +79,7 @@ const BlockItem = memo(function BlockItem({
       className={`block block-${block.kind} ${showTranslation ? "has-translation" : ""}`}
     >
       <div className="block-actions">
-        {!SKIP_TRANSLATE.has(block.kind) && (
+        {!noTranslate(block) && (
           <button onClick={() => onTranslate(block)} title={translated ? "重新翻译" : "翻译本段"}>
             <Languages size={13} />
             {translated ? "重译" : "译"}
@@ -88,7 +90,7 @@ const BlockItem = memo(function BlockItem({
         </button>
       </div>
 
-      {mode === "translated" && !translated && !SKIP_TRANSLATE.has(block.kind) && (
+      {mode === "translated" && !translated && !noTranslate(block) && (
         <div className="untranslated">
           <span>未翻译</span>
           <button onClick={() => onTranslate(block)}>翻译本段</button>
@@ -280,7 +282,7 @@ export default function Reader({ settings, onSettings }: Props) {
 
   const pendingBlocks = () =>
     detail
-      ? detail.blocks.filter((b) => !SKIP_TRANSLATE.has(b.kind) && !translations[b.id] && b.text.trim())
+      ? detail.blocks.filter((b) => !noTranslate(b) && !translations[b.id] && b.text.trim())
       : [];
 
   const runTranslation = async (blocks: Block[]) => {
@@ -394,7 +396,7 @@ export default function Reader({ settings, onSettings }: Props) {
           .map((el) => detail.blocks.find((b) => b.id === el.dataset.blockId))
           .filter(
             (b): b is Block =>
-              !!b && !SKIP_TRANSLATE.has(b.kind) && !!b.text.trim() && !translations[b.id],
+              !!b && !noTranslate(b) && !!b.text.trim() && !translations[b.id],
           );
         if (toTranslate.length) {
           void api

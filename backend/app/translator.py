@@ -133,7 +133,7 @@ async def translate_blocks(paper_id: str, blocks: list[dict], skip_cached: bool 
     pending: list[tuple[str, str, str]] = []
     prev_text = ""
     for b in blocks:
-        if b.get("kind") in SKIP_KINDS or not b.get("text", "").strip():
+        if b.get("kind") in SKIP_KINDS or b.get("ut") or not b.get("text", "").strip():
             continue
         k = key(b["text"])
         if skip_cached and k in cache:

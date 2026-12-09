@@ -22,6 +22,8 @@ export type Block = {
   kind: "heading" | "paragraph" | "list" | "table" | "code" | "math" | "image" | "figure_text";
   level: number;
   text: string;
+  /** 标题/作者/邮箱等无需翻译的块 */
+  ut?: boolean;
 };
 
 export type OutlineItem = { id: string; text: string; level: number; page: number };

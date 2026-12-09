@@ -152,6 +152,28 @@ def _is_cross_page_continuation(prev: dict, cur: dict) -> bool:
     return ends_open and starts_lower
 
 
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def is_untranslatable(text: str) -> bool:
+    """作者行、邮箱行、人名列表这类块：翻译只会得到原文，不进翻译管线。"""
+    t = text.strip()
+    if not t:
+        return True
+    if len(EMAIL_RE.findall(t)) >= 2:
+        return True
+    if t.count("<sup>") >= 4:  # 上标密密麻麻的作者/机构行
+        return True
+    # 逗号分隔的大写人名列表，没有成句的小写英文（如 "Xiaokai Zhou, Qihang He, ..."）
+    words = re.findall(r"[A-Za-z']+", t)
+    if words:
+        caps = sum(1 for w in words if w[0].isupper())
+        has_sentence = re.search(r"[a-z]{3,}\s+[a-z]{3,}", t) is not None
+        if not has_sentence and caps >= 6 and t.count(",") >= 3:
+            return True
+    return False
+
+
 def merge_cross_page(blocks: list[dict]) -> list[dict]:
     out: list[dict] = []
     for b in blocks:
@@ -267,7 +289,14 @@ def parse_blocks(md: str) -> list[dict]:
                     "text": body,
                 }
             )
-    return merge_cross_page(blocks)
+    blocks = merge_cross_page(blocks)
+    # 标题块（首个一级标题）和作者/邮箱行不进翻译管线（合并后再判定，避免漏判）
+    if blocks and blocks[0]["kind"] == "heading" and blocks[0]["level"] == 1:
+        blocks[0]["ut"] = True
+    for b in blocks:
+        if b["kind"] == "paragraph" and "ut" not in b and is_untranslatable(b["text"]):
+            b["ut"] = True
+    return blocks
 
 
 def outline(blocks: list[dict]) -> list[dict]:
