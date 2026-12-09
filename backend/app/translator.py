@@ -146,10 +146,12 @@ async def translate_blocks(paper_id: str, blocks: list[dict], skip_cached: bool 
 
     for batch in batches(pending):
         out = await translate_batch(batch)
-        for bid, text in ((i, t) for i, t, _ in batch):
+        for bid, text in out.items():
             result[bid] = text
             source = next(t for i, t, _ in batch if i == bid)
-            cache[key(source)] = text
+            # 回显（译文==原文）不缓存：多半是模型偶发抽风，缓存住会永久污染这篇论文
+            if text.strip() != source.strip():
+                cache[key(source)] = text
         save_cache(paper_id, cache)
     return result
 
