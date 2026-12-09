@@ -55,6 +55,8 @@ class ChatRequest(BaseModel):
     quotes: list[Quote] = Field(default_factory=list)
     scope: Literal["paper", "quotes"] = "paper"
     mode: Literal["chat", "quiz"] = "chat"
+    # quote：只带引用片段作为上下文（快问用，避免 6 万字全文压缩输出预算）
+    context: Literal["paper", "quote"] = "paper"
 
 
 class IngestRequest(BaseModel):
@@ -302,15 +304,45 @@ async def chat(req: ChatRequest):
     quotes = "\n\n".join(
         f"[引用{' p.' + str(q.page) if q.page else ''}]\n{q.text}" for q in req.quotes if q.text.strip()
     )
-    system = f"""你是论文精读助手，正在帮助用户理解这篇论文。
+    if req.context == "quote" and quotes:
+        # 快问模式：只带引用片段及其相邻块，不塞 6 万字全文——否则网关会压缩单轮输出预算，回答必被截断
+        local = ""
+        try:
+            folder = vault.find_paper(req.paper_id)
+            full = folder / "paper.md"
+            if full.exists():
+                blocks = vault.parse_blocks(full.read_text("utf-8", "replace"))
+                parts: list[str] = []
+                for q in req.quotes:
+                    qn = q.text.strip().replace("\n", " ")[:100]
+                    idx = next((i for i, b in enumerate(blocks) if qn[:60] and qn[:60] in b["text"].replace("\n", " ")), None)
+                    if idx is None:
+                        continue
+                    for b in blocks[max(0, idx - 2) : min(len(blocks), idx + 3)]:
+                        parts.append(f"⟦{b['id']} p{b['page']}⟧ {b['text']}")
+                local = "\n\n".join(dict.fromkeys(parts))
+        except (FileNotFoundError, OSError):
+            local = ""
+        system = f"""你是论文精读助手，正在帮助用户快速理解一段论文内容。
+
+论文标题：{title}
+
+用户选中的片段及其上下文（⟦块号⟧ 标记，回答应主要基于它；若需要论文其他部分的信息，明确说明"引用片段中没有提到"）：
+{local or quotes}
+
+用户选中的片段：
+{quotes}
+"""
+    else:
+        system = f"""你是论文精读助手，正在帮助用户理解这篇论文。
 
 论文标题：{title}
 
 论文全文（带页码标记）：
 {text}
 """
-    if quotes:
-        system += f"\n\n用户在当前对话中选中的原文片段：\n{quotes}"
+        if quotes:
+            system += f"\n\n用户在当前对话中选中的原文片段：\n{quotes}"
 
     system += """
  

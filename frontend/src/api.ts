@@ -75,11 +75,19 @@ export async function streamChat(
   quotes: Quote[],
   handlers: { onDelta: (text: string) => void; onError: (message: string) => void; signal?: AbortSignal },
   mode?: "chat" | "quiz",
+  context?: "paper" | "quote",
 ): Promise<void> {
   const r = await fetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ paper_id: paperId, messages, quotes, scope: quotes.length ? "quotes" : "paper", mode: mode || "chat" }),
+    body: JSON.stringify({
+      paper_id: paperId,
+      messages,
+      quotes,
+      scope: quotes.length ? "quotes" : "paper",
+      mode: mode || "chat",
+      context: context || "paper",
+    }),
     signal: handlers.signal,
   });
   if (!r.ok || !r.body) {

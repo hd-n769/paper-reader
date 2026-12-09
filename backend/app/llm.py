@@ -178,6 +178,8 @@ async def stream(
                                 finish = choice["finish_reason"]
         except httpx.HTTPError as e:
             raise LLMError(f"连接模型服务失败：{e}") from e
+        # 诊断日志：截断问题直接看 server.log 即可定位（finish=length 表示单轮预算被打满）
+        print(f"[llm] stream round={_round + 1} finish={finish} chars={len(''.join(collected))}", flush=True)
         if finish != "length" or not collected:
             return
         # 输出被 max_tokens 截断：带上已有内容让模型接着写，避免半句话戛然而止

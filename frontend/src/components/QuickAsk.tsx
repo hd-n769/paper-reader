@@ -128,6 +128,7 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
           },
         },
         "chat",
+        "quote",
       );
     } catch (e: any) {
       if (e?.name !== "AbortError") {
