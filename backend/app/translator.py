@@ -109,7 +109,7 @@ async def translate_batch(items: list[tuple[str, str, str]]) -> dict[str, str]:
         )
     parsed = parse_translation(raw, len(items))
     if parsed:
-        return {bid: text for (bid, _), text in zip(items, parsed)}
+        return {bid: text for (bid, _, _), text in zip(items, parsed)}
 
     # fallback: translate one by one, preserving order
     out: dict[str, str] = {}
