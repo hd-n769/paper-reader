@@ -340,8 +340,9 @@ async def chat(req: ChatRequest):
 
     async def events():
         try:
-            # no_thinking：qwen3 系推理链会吃掉输出预算，导致回答中途截断
-            async for delta in llm.stream(system, msgs, max_tokens=4000, no_thinking=True):
+            # no_thinking：qwen3 系推理链会吃掉输出预算，导致回答中途截断；
+            # max_rounds=5：网关若压缩单轮输出预算，靠多轮续写补完
+            async for delta in llm.stream(system, msgs, max_tokens=4000, no_thinking=True, max_rounds=5):
                 yield "data: " + json.dumps({"delta": delta}, ensure_ascii=False) + "\n\n"
             yield "data: " + json.dumps({"done": True}) + "\n\n"
         except llm.LLMError as e:

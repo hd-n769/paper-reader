@@ -1756,6 +1756,9 @@ body.col-resizing {
   justify-content: space-between;
   padding: 8px 10px 8px 12px;
   border-bottom: 1px solid var(--line);
+  cursor: move;
+  touch-action: none;
+  user-select: none;
 }
 .qa-title {
   display: inline-flex;

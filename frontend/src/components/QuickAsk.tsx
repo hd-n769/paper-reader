@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Loader2, Send, Square, X, Zap } from "lucide-react";
 import { streamChat } from "../api";
 import type { ChatMsg, CitationTarget, Quote } from "../types";
@@ -13,8 +13,10 @@ type Props = {
   onCitation?: (target: CitationTarget) => void;
 };
 
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
 /**
- * 快问：划选文字旁的独立小聊窗。
+ * 快问：划选文字旁的独立小聊窗（可拖动）。
  * 上下文 = 论文全文 + 选中的引用 + 主助手最近对话（静默注入，不展示）；
  * 它自己的问答不写回主助手，两边互不污染。
  */
@@ -32,6 +34,32 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const init = {
+    left: clamp(x - 40, 12, window.innerWidth - 404),
+    top: clamp(y + 14, 12, window.innerHeight - 540),
+  };
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const dragRef = useRef<{ dx: number; dy: number } | null>(null);
+
+  const left = pos?.left ?? init.left;
+  const top = pos?.top ?? init.top;
+
+  const onDragStart = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    dragRef.current = { dx: e.clientX - left, dy: e.clientY - top };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onDragMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    setPos({
+      left: clamp(e.clientX - d.dx, 8, window.innerWidth - 120),
+      top: clamp(e.clientY - d.dy, 8, window.innerHeight - 80),
+    });
+  };
+  const onDragEnd = () => {
+    dragRef.current = null;
+  };
 
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(msgs.slice(-30)));
@@ -47,13 +75,15 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
     return () => clearTimeout(t);
   }, []);
 
-  // 主助手最近对话作为静默上下文（只读，不展示，也不会被本窗口改写）
+  // 主助手最近对话作为静默上下文（只读，不展示，也不会被本窗口改写）。
+  // 每条截短到 400 字：整段长回答叠在 6 万字论文上会把请求撑爆，导致输出预算被压缩、回答被截断。
   const readMainHistory = (): ChatMsg[] => {
     try {
       const main = JSON.parse(localStorage.getItem(`pr-chat:${paperId}`) || "[]") as ChatMsg[];
       return main
         .filter((m) => m.content?.trim() && m.content !== "（已停止）" && !m.content.startsWith("⚠️"))
-        .slice(-6);
+        .slice(-6)
+        .map((m) => ({ ...m, content: m.content.slice(0, 400) }));
     } catch {
       return [];
     }
@@ -114,12 +144,9 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
     }
   };
 
-  const left = Math.max(12, Math.min(x - 40, window.innerWidth - 404));
-  const top = Math.max(12, Math.min(y + 14, window.innerHeight - 540));
-
   return (
     <div className="quick-ask" style={{ left, top }}>
-      <div className="qa-head">
+      <div className="qa-head" onPointerDown={onDragStart} onPointerMove={onDragMove} onPointerUp={onDragEnd} title="按住拖动">
         <span className="qa-title">
           <Zap size={14} /> 快问 · 独立上下文
         </span>
