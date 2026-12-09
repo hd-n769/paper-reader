@@ -143,6 +143,15 @@ async def stream(
         body = _payload(settings, convo, system, max_tokens, True, no_thinking)
         finish = None
         collected: list[str] = []
+        # 临时调试：记录每轮轮次、提示长度、finish_reason
+        try:
+            from .config import DATA
+            _plen = sum(len(m.get("content") or "") for m in convo) + len(system or "")
+            (DATA / "llm_debug.log").open("a", encoding="utf-8").write(
+                f"[stream] round={_round + 1} prompt_chars={_plen} max_tokens={max_tokens}\n"
+            )
+        except Exception:
+            pass
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=20)) as client:
                 async with client.stream("POST", url, headers=headers, json=body) as r:
@@ -178,6 +187,13 @@ async def stream(
                                 finish = choice["finish_reason"]
         except httpx.HTTPError as e:
             raise LLMError(f"连接模型服务失败：{e}") from e
+        try:
+            from .config import DATA
+            (DATA / "llm_debug.log").open("a", encoding="utf-8").write(
+                f"[stream] round done finish={finish} got_chars={len(''.join(collected))}\n"
+            )
+        except Exception:
+            pass
         if finish != "length" or not collected:
             return
         # 输出被 max_tokens 截断：带上已有内容让模型接着写，避免半句话戛然而止

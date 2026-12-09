@@ -88,6 +88,7 @@ export async function streamChat(
   const reader = r.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let sawDone = false;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -103,11 +104,14 @@ export async function streamChat(
         const obj = JSON.parse(payload);
         if (obj.delta) handlers.onDelta(obj.delta);
         if (obj.error) handlers.onError(obj.error);
+        if (obj.done) sawDone = true;
       } catch {
         /* ignore malformed keepalive */
       }
     }
   }
+  // 流断了但没收到 done（连接被掐断/网关超时）：标记为失败，让「重试」可用
+  if (!sawDone) handlers.onError("连接中断，回答可能不完整。");
 }
 
 export function assetUrl(paperId: string, src?: string): string {
