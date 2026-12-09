@@ -26,7 +26,12 @@ type Props = {
   onJumpToPage?: (page: number) => void;
   width?: number;
   onResize?: (width: number) => void;
+  /** Reader 里点“读完”时递增，触发理解度考核 */
+  quizTrigger?: number;
 };
+
+const QUIZ_OPENING =
+  "我已通读这篇论文，现在开始理解度考核：请从论文内容提炼 3–5 道核心问题逐一考我（一次只问一道）。我作答后请判定对错；答错或不完整时给出正确答案并标注论文中的具体位置（[p.N] / §X / Table N）。";
 
 const SUGGESTIONS = [
   "这篇论文的核心贡献是什么？用三句话说明。",
@@ -48,6 +53,7 @@ export default function AiSidebar({
   onJumpToPage,
   width,
   onResize,
+  quizTrigger,
 }: Props) {
   const storageKey = `pr-chat:${paperId}`;
   const [messages, setMessages] = useState<ChatMsg[]>(() => {
@@ -67,6 +73,20 @@ export default function AiSidebar({
   const [resizing, setResizing] = useState(false);
   // 对话内划选浮层：选中 AI 回答的一部分 → 引用到输入框 / 复制
   const [selPopup, setSelPopup] = useState<{ x: number; y: number; text: string } | null>(null);
+  // 理解度考核模式：点“读完”触发，会话保持，可手动退出
+  const [quizMode, setQuizMode] = useState(false);
+  const quizModeRef = useRef(false);
+  const quizBusy = useRef(false);
+
+  useEffect(() => {
+    if (!quizTrigger || quizTrigger <= 0 || quizBusy.current) return;
+    quizBusy.current = true;
+    quizModeRef.current = true;
+    setQuizMode(true);
+    void send(
+      "我已通读这篇论文，现在开始理解度考核：请从论文内容提炼 3–5 道核心问题逐一考我（一次只问一道）。我作答后请判定对错；答错或不完整时给出正确答案并标注论文中的具体位置（[p.N] / §X / Table N）。",
+    );
+  }, [quizTrigger]);
 
   const clearSelPopup = () => setSelPopup(null);
 
@@ -191,7 +211,7 @@ export default function AiSidebar({
             return next;
           });
         },
-      });
+      }, quizModeRef.current ? "quiz" : "chat");
     } catch (e: any) {
       if (e?.name !== "AbortError") {
         setMessages((prev) => {
@@ -229,6 +249,18 @@ export default function AiSidebar({
         <div className="ai-title">
           <Bot size={17} />
           <span>AI 精读助手</span>
+          {quizMode && (
+            <button
+              className="quiz-badge"
+              title="考核模式：点击退出，恢复正常问答"
+              onClick={() => {
+                quizModeRef.current = false;
+                setQuizMode(false);
+              }}
+            >
+              理解度考核中 ✕
+            </button>
+          )}
         </div>
         <div className="ai-head-actions">
           <button className="icon-btn" onClick={onOpenSettings} title="模型设置">

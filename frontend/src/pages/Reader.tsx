@@ -142,6 +142,7 @@ export default function Reader({ settings, onSettings }: Props) {
     const w = Number(localStorage.getItem("pr-ai-width"));
     return w >= 280 && w <= 720 ? w : 384;
   });
+  const [quizTrigger, setQuizTrigger] = useState(0);
 
   const articleRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -331,11 +332,19 @@ export default function Reader({ settings, onSettings }: Props) {
 
   const toggleArchive = async () => {
     if (!detail) return;
-    const target = detail.paper.status === "archived" ? "digested" : "archived";
+    const wasArchived = detail.paper.status === "archived";
+    const target = wasArchived ? "digested" : "archived";
     try {
       await api.status(paperId, target, new Date().toISOString().slice(0, 10));
       setDetail({ ...detail, paper: { ...detail.paper, status: target } });
-      notify(target === "archived" ? "已归档。" : "已取消归档。");
+      if (target === "archived") {
+        // 读完 → 触发 AI 理解度考核
+        setSidebarOpen(true);
+        setQuizTrigger((t) => t + 1);
+        notify("已归档，AI 助手开始考核你对这篇论文的理解。");
+      } else {
+        notify("已取消归档。");
+      }
     } catch (e: any) {
       notify(e.message || "更新失败");
     }
@@ -497,6 +506,7 @@ export default function Reader({ settings, onSettings }: Props) {
           onJumpToPage={jumpToPage}
           width={aiWidth}
           onResize={changeAiWidth}
+          quizTrigger={quizTrigger}
         />
       </div>
 

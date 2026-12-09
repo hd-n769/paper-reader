@@ -1320,6 +1320,21 @@ button.model-status:hover {
   color: #2f5fd0;
 }
 
+.quiz-badge {
+  margin-left: 8px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(47, 95, 208, 0.14);
+  color: #2f5fd0;
+  font-size: 10.5px;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.quiz-badge:hover {
+  background: rgba(47, 95, 208, 0.24);
+}
+
 .ai-resizer {
   position: absolute;
   left: -4px;
