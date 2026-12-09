@@ -62,8 +62,51 @@ export default function AiSidebar({
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const dragInfo = useRef<{ startX: number; startW: number } | null>(null);
   const [resizing, setResizing] = useState(false);
+  // 对话内划选浮层：选中 AI 回答的一部分 → 引用到输入框 / 复制
+  const [selPopup, setSelPopup] = useState<{ x: number; y: number; text: string } | null>(null);
+
+  const clearSelPopup = () => setSelPopup(null);
+
+  const onMouseUp = () => {
+    const sel = window.getSelection();
+    const text = sel?.toString().trim() ?? "";
+    if (!sel || sel.isCollapsed || !text) {
+      clearSelPopup();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    // 只在 AI 回答里生效，且必须是本面板内的选区
+    const msg = range.startContainer.parentElement?.closest(".msg.assistant");
+    if (!msg || !msg.contains(range.endContainer.parentElement) || !panelRef.current?.contains(msg)) {
+      clearSelPopup();
+      return;
+    }
+    const panelRect = panelRef.current.getBoundingClientRect();
+    const rect = range.getBoundingClientRect();
+    setSelPopup({
+      x: Math.min(Math.max(8, rect.left - panelRect.left), panelRect.width - 150),
+      y: rect.bottom - panelRect.top + 6,
+      text: text.slice(0, 2000),
+    });
+  };
+
+  const quoteSelection = () => {
+    if (!selPopup) return;
+    const quoted = `> ${selPopup.text.replace(/\n+/g, "\n> ")}`;
+    setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${quoted}\n\n` : `${quoted}\n\n`));
+    clearSelPopup();
+    window.getSelection()?.removeAllRanges();
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
+  const copySelection = async () => {
+    if (selPopup) await navigator.clipboard.writeText(selPopup.text).catch(() => {});
+    clearSelPopup();
+    window.getSelection()?.removeAllRanges();
+  };
 
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     dragInfo.current = { startX: e.clientX, startW: width ?? 384 };
@@ -105,6 +148,11 @@ export default function AiSidebar({
     const t = setTimeout(() => textareaRef.current?.focus(), 80);
     return () => clearTimeout(t);
   }, [open]);
+
+  // 滚动、收消息、切换流式状态时收起划选浮层
+  useEffect(() => {
+    clearSelPopup();
+  }, [messages, streaming]);
 
   const stop = () => {
     abortRef.current?.abort();
@@ -163,6 +211,7 @@ export default function AiSidebar({
 
   return (
     <aside
+      ref={panelRef}
       className={`ai-panel ${open ? "open" : ""} ${resizing ? "dragging" : ""}`}
       style={{ "--ai-w": `${width ?? 384}px` } as CSSProperties}
     >
@@ -208,7 +257,7 @@ export default function AiSidebar({
         </button>
       )}
 
-      <div className="ai-scroll" ref={scrollRef}>
+      <div className="ai-scroll" ref={scrollRef} onMouseUp={onMouseUp}>
         {messages.length === 0 && (
           <div className="ai-empty">
             <div className="ai-empty-icon">
@@ -248,6 +297,16 @@ export default function AiSidebar({
             </div>
           </div>
         ))}
+        {selPopup && (
+          <div className="sel-popup" style={{ left: selPopup.x, top: selPopup.y }}>
+            <button onClick={quoteSelection} title="以引用格式插入输入框">
+              <QuoteIcon size={12} /> 引用
+            </button>
+            <button onClick={copySelection} title="复制所选文字">
+              复制
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="ai-foot">
