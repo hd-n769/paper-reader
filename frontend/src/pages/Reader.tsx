@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -32,6 +32,96 @@ type Selection = { text: string; page?: number; x: number; y: number };
 
 const SKIP_TRANSLATE = new Set(["code", "math", "image"]);
 
+function ScrollProgress({ targetRef }: { targetRef: React.RefObject<HTMLDivElement | null> }) {
+  const [pct, setPct] = useState(0);
+  useEffect(() => {
+    const el = targetRef.current;
+    if (!el) return;
+    const update = () => {
+      const max = el.scrollHeight - el.clientHeight;
+      setPct(max > 0 ? Math.min(100, (el.scrollTop / max) * 100) : 0);
+    };
+    el.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => el.removeEventListener("scroll", update);
+  }, [targetRef]);
+  return <div className="progress-line" style={{ width: `${pct}%` }} />;
+}
+
+type BlockItemProps = {
+  block: Block;
+  mode: Mode;
+  translated: string | undefined;
+  paperId: string;
+  onTranslate: (b: Block) => void;
+  onQuote: (text: string, page?: number) => void;
+};
+
+// memo 化：滚动进度等父级状态更新时，未变化的块不重渲染，避免图片/KaTeX 闪屏
+const BlockItem = memo(function BlockItem({
+  block,
+  mode,
+  translated,
+  paperId,
+  onTranslate,
+  onQuote,
+}: BlockItemProps) {
+  const translatedClean = translated?.trim() ?? "";
+  const showOriginal = mode !== "translated" || !translatedClean || translatedClean === block.text.trim();
+  const showTranslation = mode !== "original" && !!translatedClean && translatedClean !== block.text.trim();
+  return (
+    <div
+      id={block.id}
+      data-block-id={block.id}
+      data-page={block.page}
+      className={`block block-${block.kind} ${showTranslation ? "has-translation" : ""}`}
+    >
+      <div className="block-actions">
+        {!SKIP_TRANSLATE.has(block.kind) && (
+          <button onClick={() => onTranslate(block)} title={translated ? "重新翻译" : "翻译本段"}>
+            <Languages size={13} />
+            {translated ? "重译" : "译"}
+          </button>
+        )}
+        <button onClick={() => onQuote(block.text, block.page)} title="引用到 AI">
+          <QuoteIcon size={13} />
+        </button>
+      </div>
+
+      {mode === "translated" && !translated && !SKIP_TRANSLATE.has(block.kind) && (
+        <div className="untranslated">
+          <span>未翻译</span>
+          <button onClick={() => onTranslate(block)}>翻译本段</button>
+        </div>
+      )}
+      {showOriginal && (
+        <div className="block-original">
+          {block.kind === "figure_text" ? (
+            <div className="figuretext-card">
+              <div className="figuretext-label">图中文字（自动识别）</div>
+              <div className="figuretext-body">{block.text}</div>
+            </div>
+          ) : (
+            <Markdown paperId={paperId}>{block.text}</Markdown>
+          )}
+        </div>
+      )}
+      {showTranslation && (
+        <div className="block-translation">
+          <span className="tr-mark">译</span>
+          {block.kind === "figure_text" ? (
+            <div className="figuretext-card">
+              <div className="figuretext-body">{translatedClean}</div>
+            </div>
+          ) : (
+            <Markdown paperId={paperId}>{translatedClean}</Markdown>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
 export default function Reader({ settings, onSettings }: Props) {
   const { id = "" } = useParams();
   const paperId = decodeURIComponent(id);
@@ -47,7 +137,6 @@ export default function Reader({ settings, onSettings }: Props) {
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [toast, setToast] = useState("");
-  const [scrollPct, setScrollPct] = useState(0);
   const [reparsing, setReparsing] = useState<string | null>(null);
 
   const articleRef = useRef<HTMLDivElement>(null);
@@ -80,26 +169,32 @@ export default function Reader({ settings, onSettings }: Props) {
     window.setTimeout(() => setToast(""), 6000);
   };
 
-  const addQuote = (text: string, page?: number) => {
-    const clean = text.replace(/^#{1,6}\s*/gm, "").trim().slice(0, 2000);
-    if (!clean) return;
-    setQuotes((prev) => {
-      if (prev.some((q) => q.text === clean)) return prev;
-      return [...prev, { text: clean, page }].slice(-6);
-    });
-    setSidebarOpen(true);
-    setSelection(null);
-    window.getSelection()?.removeAllRanges();
-  };
+  const addQuote = useCallback(
+    (text: string, page?: number) => {
+      const clean = text.replace(/^#{1,6}\s*/gm, "").trim().slice(0, 2000);
+      if (!clean) return;
+      setQuotes((prev) => {
+        if (prev.some((q) => q.text === clean)) return prev;
+        return [...prev, { text: clean, page }].slice(-6);
+      });
+      setSidebarOpen(true);
+      setSelection(null);
+      window.getSelection()?.removeAllRanges();
+    },
+    [],
+  );
 
-  const translateOne = async (block: Block) => {
-    try {
-      const res = await api.translate(paperId, [block]);
-      setTranslations((prev) => ({ ...prev, ...res.translations }));
-    } catch (e: any) {
-      notify(e.message || "翻译失败");
-    }
-  };
+  const translateOne = useCallback(
+    async (block: Block) => {
+      try {
+        const res = await api.translate(paperId, [block]);
+        setTranslations((prev) => ({ ...prev, ...res.translations }));
+      } catch (e: any) {
+        notify(e.message || "翻译失败");
+      }
+    },
+    [paperId],
+  );
 
   const pendingBlocks = () =>
     detail
@@ -196,10 +291,6 @@ export default function Reader({ settings, onSettings }: Props) {
   }, []);
 
   const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const max = el.scrollHeight - el.clientHeight;
-    setScrollPct(max > 0 ? Math.min(100, (el.scrollTop / max) * 100) : 0);
     if (!autoTranslate.current || progress) return;
     if (scrollTimer.current) window.clearTimeout(scrollTimer.current);
     scrollTimer.current = window.setTimeout(() => void translateVisible(false), 700);
@@ -256,7 +347,7 @@ export default function Reader({ settings, onSettings }: Props) {
 
   return (
     <div className="reader">
-      <div className="progress-line" style={{ width: `${scrollPct}%` }} />
+      <ScrollProgress targetRef={scrollRef} />
 
       <header className="reader-top">
         <Link className="icon-btn" to="/" title="返回">
@@ -336,62 +427,17 @@ export default function Reader({ settings, onSettings }: Props) {
           <article className="paper" ref={articleRef} onMouseUp={onMouseUp}>
             {detail.blocks.map((b, i) => {
               const newPage = i === 0 || detail.blocks[i - 1].page !== b.page;
-              const translated = translations[b.id];
-              const showOriginal = mode !== "translated" || !translated;
-              const showTranslation =
-                mode !== "original" && !!translated && translated.trim() !== b.text.trim();
               return (
                 <Fragment key={b.id}>
                   {newPage && <div className="page-sep">第 {b.page} 页</div>}
-                  <div
-                    id={b.id}
-                    data-block-id={b.id}
-                    data-page={b.page}
-                    className={`block block-${b.kind} ${showTranslation ? "has-translation" : ""}`}
-                  >
-                    <div className="block-actions">
-                      {!SKIP_TRANSLATE.has(b.kind) && (
-                        <button onClick={() => translateOne(b)} title={translated ? "重新翻译" : "翻译本段"}>
-                          <Languages size={13} />
-                          {translated ? "重译" : "译"}
-                        </button>
-                      )}
-                      <button onClick={() => addQuote(b.text, b.page)} title="引用到 AI">
-                        <QuoteIcon size={13} />
-                      </button>
-                    </div>
-
-                    {mode === "translated" && !translated && !SKIP_TRANSLATE.has(b.kind) && (
-                      <div className="untranslated">
-                        <span>未翻译</span>
-                        <button onClick={() => translateOne(b)}>翻译本段</button>
-                      </div>
-                    )}
-                    {showOriginal && (
-                      <div className="block-original">
-                        {b.kind === "figure_text" ? (
-                          <div className="figuretext-card">
-                            <div className="figuretext-label">图中文字（自动识别）</div>
-                            <div className="figuretext-body">{b.text}</div>
-                          </div>
-                        ) : (
-                          <Markdown paperId={paperId}>{b.text}</Markdown>
-                        )}
-                      </div>
-                    )}
-                    {showTranslation && (
-                      <div className="block-translation">
-                        <span className="tr-mark">译</span>
-                        {b.kind === "figure_text" ? (
-                          <div className="figuretext-card">
-                            <div className="figuretext-body">{translated}</div>
-                          </div>
-                        ) : (
-                          <Markdown paperId={paperId}>{translated}</Markdown>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <BlockItem
+                    block={b}
+                    mode={mode}
+                    translated={translations[b.id]}
+                    paperId={paperId}
+                    onTranslate={translateOne}
+                    onQuote={addQuote}
+                  />
                 </Fragment>
               );
             })}
