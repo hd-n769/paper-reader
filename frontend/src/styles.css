@@ -770,6 +770,12 @@ button.model-status:hover {
     background: transparent;
   }
 }
+.block.page-jump {
+  outline: 2px solid rgba(47, 95, 208, 0.5);
+  outline-offset: 1px;
+  background: rgba(47, 95, 208, 0.08);
+  transition: outline-color 0.5s, background 0.5s;
+}
 .citation-link {
   color: #2f5fd0;
   text-decoration: underline dotted;

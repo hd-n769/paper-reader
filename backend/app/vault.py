@@ -136,6 +136,36 @@ def parse_pages(md: str) -> list[tuple[int, str]]:
     return [(n, _clean_page_headers(t)) for n, t in pages]
 
 
+def _is_cross_page_continuation(prev: dict, cur: dict) -> bool:
+    """页尾句子被 PDF 分页截断时，下一页第一段是半句话。判断当前块是否承接上一块。"""
+    if cur["kind"] != "paragraph" or prev["kind"] != "paragraph":
+        return False
+    prev_text = prev["text"].rstrip()
+    first = cur["text"].lstrip()
+    if not prev_text or not first:
+        return False
+    if prev_text.endswith("-"):
+        return True  # 连字符断词，如 produc-\ntivity
+    # 双重信号都满足才合并，避免误合：上文无句末标点 + 下文以小写/数字开头
+    ends_open = prev_text[-1] not in ".。!?？;；:：”\"')）】]"
+    starts_lower = bool(re.match(r"^[a-z0-9(]", first))
+    return ends_open and starts_lower
+
+
+def merge_cross_page(blocks: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for b in blocks:
+        if out and out[-1]["page"] != b["page"] and _is_cross_page_continuation(out[-1], b):
+            prev_text = out[-1]["text"].rstrip()
+            if prev_text.endswith("-"):
+                out[-1]["text"] = prev_text[:-1] + b["text"].lstrip()
+            else:
+                out[-1]["text"] = prev_text + " " + b["text"].lstrip()
+            continue
+        out.append(b)
+    return out
+
+
 def parse_blocks(md: str) -> list[dict]:
     blocks: list[dict] = []
     for page, text in parse_pages(md):
@@ -237,7 +267,7 @@ def parse_blocks(md: str) -> list[dict]:
                     "text": body,
                 }
             )
-    return blocks
+    return merge_cross_page(blocks)
 
 
 def outline(blocks: list[dict]) -> list[dict]:

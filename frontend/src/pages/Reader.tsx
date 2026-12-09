@@ -275,16 +275,23 @@ export default function Reader({ settings, onSettings }: Props) {
     localStorage.setItem("pr-ai-width", String(w));
   }, []);
 
+  // 跳到某页第一个块（AI 回答里的 [p.N] 引用、深链 #pN 都走这里），
+  // 并把该页所有块框选高亮，方便一眼看到这一页涉及的全部内容
   const jumpToPage = useCallback(
     (page: number) => {
-      const el = document.querySelector(`[data-page="${page}"]`);
-      if (!el) {
+      const els = document.querySelectorAll<HTMLElement>(`[data-page="${page}"]`);
+      if (!els.length) {
         notify(`第 ${page} 页不存在`);
         return;
       }
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.classList.add("block-flash");
-      window.setTimeout(() => el.classList.remove("block-flash"), 1800);
+      els[0].scrollIntoView({ behavior: "smooth", block: "start" });
+      els.forEach((el) => {
+        el.classList.remove("page-jump");
+        // 强制 reflow，连续两次跳同一页也能重新播放高亮
+        void el.offsetWidth;
+        el.classList.add("page-jump");
+        window.setTimeout(() => el.classList.remove("page-jump"), 4000);
+      });
     },
     [],
   );

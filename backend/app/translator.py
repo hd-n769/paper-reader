@@ -54,6 +54,8 @@ PROMPT = """把下面编号片段逐段翻译成简体中文。
 - 作者姓名、机构名、邮箱、URL、arXiv 编号保持原文，不要翻译成人名；
 - 公式内的符号和变量不翻译；
 - 术语首次出现写成“中文（English）”，之后只用中文；
+- 部分片段前有 <ctx>：那是上一段结尾的原文，仅用于衔接语气和指代，不要翻译、不要输出；
+- 片段以半句开头（承接上文）时，译文直接顺势译出，不要自行补主语；
 - 不增删内容，不合并段落，不解释；
 - 只输出 <编号>译文</编号>，编号必须与输入一致。
 
@@ -61,8 +63,12 @@ PROMPT = """把下面编号片段逐段翻译成简体中文。
 """
 
 
-def _segments(items: list[tuple[str, str]]) -> str:
-    return "\n\n".join(f"<{i}>\n{text}\n</{i}>" for i, (_, text) in enumerate(items, start=1))
+def _segments(items: list[tuple[str, str, str]]) -> str:
+    parts = []
+    for i, (_, text, ctx) in enumerate(items, start=1):
+        head = f"<ctx>{ctx}</ctx>\n" if ctx else ""
+        parts.append(f"<{i}>\n{head}{text}\n</{i}>")
+    return "\n\n".join(parts)
 
 
 def parse_translation(raw: str, count: int) -> list[str] | None:
@@ -86,10 +92,10 @@ def parse_translation(raw: str, count: int) -> list[str] | None:
     return None
 
 
-async def translate_batch(items: list[tuple[str, str]]) -> dict[str, str]:
+async def translate_batch(items: list[tuple[str, str, str]]) -> dict[str, str]:
     if load_settings().get("protocol") == "mock":
         out = {}
-        for bid, text in items:
+        for bid, text, _ctx in items:
             m = re.match(r"^(#{1,6}\s*)(.*)$", text, re.S)
             out[bid] = f"{m.group(1)}【演示译文】{m.group(2)}" if m else f"【演示译文】{text}"
         return out
@@ -107,7 +113,7 @@ async def translate_batch(items: list[tuple[str, str]]) -> dict[str, str]:
 
     # fallback: translate one by one, preserving order
     out: dict[str, str] = {}
-    for bid, text in items:
+    for bid, text, _ctx in items:
         one = PROMPT.format(segments=f"<1>\n{text}\n</1>")
         raw_one = await llm.complete(
             "你是严谨的学术论文译者。", [{"role": "user", "content": one}], max_tokens=4000, no_thinking=True
@@ -123,7 +129,8 @@ async def translate_batch(items: list[tuple[str, str]]) -> dict[str, str]:
 async def translate_blocks(paper_id: str, blocks: list[dict], skip_cached: bool = True) -> dict[str, str]:
     cache = load_cache(paper_id)
     result: dict[str, str] = {}
-    pending: list[tuple[str, str]] = []
+    pending: list[tuple[str, str, str]] = []
+    prev_text = ""
     for b in blocks:
         if b.get("kind") in SKIP_KINDS or not b.get("text", "").strip():
             continue
@@ -131,13 +138,16 @@ async def translate_blocks(paper_id: str, blocks: list[dict], skip_cached: bool 
         if skip_cached and k in cache:
             result[b["id"]] = cache[k]
         else:
-            pending.append((b["id"], b["text"]))
+            # 附上一段结尾帮助模型衔接（跨段/跨页的半句开头），仅作上下文不输出
+            ctx = prev_text[-160:] if prev_text else ""
+            pending.append((b["id"], b["text"], ctx))
+        prev_text = b["text"]
 
     for batch in batches(pending):
         out = await translate_batch(batch)
-        for bid, text in out.items():
+        for bid, text in ((i, t) for i, t, _ in batch):
             result[bid] = text
-            source = next(t for i, t in batch if i == bid)
+            source = next(t for i, t, _ in batch if i == bid)
             cache[key(source)] = text
         save_cache(paper_id, cache)
     return result
