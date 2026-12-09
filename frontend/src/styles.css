@@ -1107,6 +1107,7 @@ button.model-status:hover {
   font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
+  color: #000000;
 }
 .msg.assistant .msg-body {
   padding-right: 2px;
@@ -1123,7 +1124,7 @@ button.model-status:hover {
   font-family: "Avenir Next", "PingFang SC", "Hiragino Sans GB", sans-serif;
   font-size: 13px;
   line-height: 1.72;
-  color: #cfd7e5;
+  color: #000000;
 }
 .markdown.compact p {
   margin: 0.3em 0 0.65em;
