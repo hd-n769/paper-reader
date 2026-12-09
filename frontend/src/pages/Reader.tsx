@@ -149,23 +149,94 @@ export default function Reader({ settings, onSettings }: Props) {
   const cancelTranslate = useRef(false);
   const autoTranslate = useRef(false);
   const scrollTimer = useRef<number | null>(null);
+  const saveTimer = useRef<number | null>(null);
+  const lastRestored = useRef(-1);
+
+  // ---- 阅读位置记忆：按块锚点保存（比纯 scrollTop 抗图片加载位移） ----
+  const scrollKey = `pr-scroll:${paperId}`;
+
+  const saveScrollPos = useCallback(() => {
+    const sc = scrollRef.current;
+    const art = articleRef.current;
+    if (!sc || !art || !detail) return;
+    const scTop = sc.getBoundingClientRect().top;
+    let anchor: HTMLElement | null = null;
+    art.querySelectorAll<HTMLElement>(".block").forEach((b) => {
+      if (b.getBoundingClientRect().top <= scTop + 120) anchor = b;
+    });
+    const a = anchor as HTMLElement | null;
+    if (a?.dataset.blockId) {
+      localStorage.setItem(
+        scrollKey,
+        JSON.stringify({ id: a.dataset.blockId, top: Math.round(sc.scrollTop) }),
+      );
+    }
+  }, [detail, scrollKey]);
+
+  const restoreScrollPos = useCallback(() => {
+    if (/^#p\d+$/.test(window.location.hash)) return true; // 深链跳转优先
+    const sc = scrollRef.current;
+    if (!sc) return false;
+    let saved: { id?: string; top?: number } | null = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(scrollKey) || "null");
+    } catch {
+      /* ignore */
+    }
+    if (!saved) return true;
+    let target: number | null = null;
+    const el = saved.id ? document.getElementById(saved.id) : null;
+    if (el && sc) {
+      target = sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 72;
+    } else if (typeof saved.top === "number") {
+      target = saved.top;
+    }
+    if (target === null || target < 0) return true;
+    // 用户已经开始自己滚动（不在我们上次恢复的位置、也不在顶部）就不再干预
+    if (sc.scrollTop > 0 && sc.scrollTop !== lastRestored.current) return true;
+    // .paper-scroll 是 smooth 滚动，恢复位置必须瞬时，否则刷新后会从顶部滑下去
+    const prevBehavior = sc.style.scrollBehavior;
+    sc.style.scrollBehavior = "auto";
+    sc.scrollTop = target;
+    sc.style.scrollBehavior = prevBehavior;
+    lastRestored.current = target;
+    return false;
+  }, [scrollKey]);
 
   const load = () => {
     setLoading(true);
     setError("");
+    lastRestored.current = -1;
     api
       .paper(paperId)
       .then((d) => {
         setDetail(d);
         setTranslations(d.translations || {});
         const m = /^#p(\d+)$/.exec(window.location.hash);
-        if (m) window.setTimeout(() => jumpToCitation({ page: Number(m[1]) }), 200);
+        if (m) {
+          window.setTimeout(() => jumpToCitation({ page: Number(m[1]) }), 200);
+        } else {
+          // 块渲染后先恢复一次；图片陆续加载改变布局后再校正一次
+          window.setTimeout(() => {
+            if (!restoreScrollPos()) window.setTimeout(restoreScrollPos, 900);
+          }, 250);
+        }
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
   };
 
   useEffect(load, [paperId]);
+
+  // 离开页面 / 刷新前兜底保存
+  useEffect(() => {
+    const h = () => saveScrollPos();
+    window.addEventListener("beforeunload", h);
+    return () => {
+      window.removeEventListener("beforeunload", h);
+      h();
+    };
+  }, [saveScrollPos]);
 
   useEffect(() => {
     localStorage.setItem("pr-mode", mode);
@@ -195,6 +266,10 @@ export default function Reader({ settings, onSettings }: Props) {
     async (block: Block) => {
       try {
         const res = await api.translate(paperId, [block]);
+        const got = res.translations[block.id];
+        if (got && got.trim() === block.text.trim()) {
+          notify("该段译文与原文一致（多为标题、姓名、邮箱、编号类内容），不重复显示。");
+        }
         setTranslations((prev) => ({ ...prev, ...res.translations }));
       } catch (e: any) {
         notify(e.message || "翻译失败");
@@ -360,6 +435,8 @@ export default function Reader({ settings, onSettings }: Props) {
   }, []);
 
   const onScroll = () => {
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(saveScrollPos, 400);
     if (!autoTranslate.current || progress) return;
     if (scrollTimer.current) window.clearTimeout(scrollTimer.current);
     scrollTimer.current = window.setTimeout(() => void translateVisible(false), 700);
