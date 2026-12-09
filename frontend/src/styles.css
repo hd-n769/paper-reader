@@ -3,11 +3,11 @@
   --bg-soft: #fbfaf7;
   --panel: #ffffff;
   --panel-2: #f2efe8;
-  --line: #ddd8cc;
-  --line-soft: #e9e4d9;
+  --line: #d6cfbf;
+  --line-soft: #e3dcd0;
   --text: #20252d;
-  --text-2: #4a5462;
-  --muted: #7b8390;
+  --text-2: #333c49;
+  --muted: #5d6674;
   --accent: #2f5fd0;
   --accent-2: #0f8a6b;
   --warn: #9a6500;
@@ -396,7 +396,7 @@ button.model-status:hover {
 }
 .search-box input::placeholder,
 .arxiv-box input::placeholder {
-  color: #9aa1ab;
+  color: #7d8591;
 }
 
 .lib-body {
@@ -474,7 +474,7 @@ button.model-status:hover {
 .card-subtitle {
   font-size: 11.5px;
   line-height: 1.4;
-  color: #6d7583;
+  color: #525c6a;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -651,7 +651,7 @@ button.model-status:hover {
 .meta-sub {
   margin-top: 6px;
   font-size: 10.5px;
-  color: #7b8390;
+  color: #5d6674;
   line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -704,7 +704,7 @@ button.model-status:hover {
 .outline-item em {
   font-style: normal;
   font-size: 10px;
-  color: #8a93a0;
+  color: #6d7683;
   opacity: 0;
   transition: 0.15s;
 }
@@ -738,7 +738,7 @@ button.model-status:hover {
   align-items: center;
   gap: 12px;
   margin: 34px 0 20px;
-  color: #9aa1ab;
+  color: #7d8591;
   font-size: 10.5px;
   letter-spacing: 0.12em;
 }
@@ -820,7 +820,7 @@ button.model-status:hover {
   gap: 8px;
   margin: 2px 0 4px;
   font-size: 10.5px;
-  color: #9aa1ab;
+  color: #7d8591;
 }
 .untranslated span {
   border: 1px dashed #ddd8cc;
@@ -962,7 +962,7 @@ button.model-status:hover {
 
 .paper-end {
   text-align: center;
-  color: #9aa1ab;
+  color: #7d8591;
   font-size: 11px;
   letter-spacing: 0.2em;
   margin: 60px 0 20px;
@@ -1207,7 +1207,7 @@ button.model-status:hover {
   max-height: 140px;
 }
 .composer textarea::placeholder {
-  color: #9aa1ab;
+  color: #7d8591;
 }
 .send {
   width: 30px;
@@ -1234,7 +1234,7 @@ button.model-status:hover {
 .ai-model {
   margin-top: 7px;
   font-size: 9.5px;
-  color: #8a93a0;
+  color: #6d7683;
   text-align: right;
   white-space: nowrap;
   overflow: hidden;
@@ -1398,7 +1398,7 @@ button.model-status:hover {
 .form-grid em {
   font-style: normal;
   font-size: 10.5px;
-  color: #8a93a0;
+  color: #6d7683;
   line-height: 1.4;
 }
 .modal-foot {
