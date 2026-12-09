@@ -158,6 +158,8 @@ cd frontend && npm run dev
 
 改完配置后重启 OpenCode，用 `opencode mcp list` 确认。细节见 [`mcp/README.md`](mcp/README.md)。
 
+OpenCode skills（`paper-ingest`、`paper-digest`、`concept-distill`、`vault-lint`、`trend-radar`、`code-jump`）实体在 `~/通用项目/SKILLs/`，通过软链接入 `~/.config/opencode/skills/`；旧命令行脚本归档在本仓库 `scripts/legacy-paper`。
+
 ## 已知限制
 
 - **扫描件/复杂公式**：默认 PyMuPDF4LLM 对 born-digital 论文效果好；扫描件需要安装 MinerU CLI（`uv tool install "mineru[core]"`），质量提示条里可直接切换。

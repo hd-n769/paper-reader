@@ -1,0 +1,526 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "pymupdf>=1.25",
+#   "pymupdf4llm>=0.0.17",
+#   "requests>=2.32",
+# ]
+# ///
+"""paper — 论文入库、解析与体检。
+
+用法:
+    paper ingest <url|arxiv-id> [--force] [--engine auto|pymupdf|mineru]
+    paper parse  <url|arxiv-id> [--engine auto|pymupdf|mineru] [--from-md PATH]
+    paper lint
+    paper list
+
+设计原则: 抓取、去重、解析、校验全部确定性执行; 模型只负责读 digest。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+
+import requests
+
+VAULT = Path(os.environ.get("PAPERS_VAULT", "~/通用项目/Papers")).expanduser()
+SOURCES = VAULT / "10 Sources"
+TEMPLATES = VAULT / "90 Templates"
+UA = {"User-Agent": "paper-vault/1.0 (personal research archive)"}
+
+ARXIV_NEW = re.compile(r"(\d{4}\.\d{4,5})(v\d+)?")
+ARXIV_OLD = re.compile(r"([a-z\-]+(?:\.[A-Z]{2})?/\d{7})(v\d+)?")
+
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+def fail(msg: str, code: int = 1) -> None:
+    log(f"错误: {msg}")
+    raise SystemExit(code)
+
+
+# ---------------------------------------------------------------- arXiv
+
+def parse_target(target: str) -> tuple[str, str | None]:
+    """从 URL / 裸 ID 中提取 base id 和版本。"""
+    m = ARXIV_NEW.search(target) or ARXIV_OLD.search(target)
+    if not m:
+        fail(f"无法识别 arXiv ID: {target}")
+    return m.group(1), m.group(2)
+
+
+def fetch_meta(base_id: str) -> dict:
+    url = "https://export.arxiv.org/api/query"
+    r = requests.get(url, params={"id_list": base_id, "max_results": 1}, headers=UA, timeout=60)
+    r.raise_for_status()
+    import xml.etree.ElementTree as ET
+
+    ns = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
+    root = ET.fromstring(r.text)
+    entry = root.find("a:entry", ns)
+    if entry is None:
+        fail(f"arXiv API 未返回条目: {base_id}")
+
+    def text(tag: str, ns_prefix: str = "a") -> str:
+        node = entry.find(f"{ns_prefix}:{tag}", ns)
+        return " ".join(node.text.split()) if node is not None and node.text else ""
+
+    return {
+        "base_id": base_id,
+        "title": text("title"),
+        "abstract": text("summary"),
+        "authors": [a.find("a:name", ns).text.strip() for a in entry.findall("a:author", ns)],
+        "published": text("published")[:10],
+        "updated": text("updated")[:10],
+        "arxiv_cats": [c.get("term") for c in entry.findall("a:category", ns)],
+        "primary_cat": (entry.find("x:primary_category", ns).get("term")
+                        if entry.find("x:primary_category", ns) is not None else ""),
+        "comment": text("comment", "x"),
+        "journal_ref": text("journal_ref", "x"),
+        "doi": text("doi", "x"),
+    }
+
+
+def short_title(title: str, limit: int = 64) -> str:
+    t = re.sub(r"\$[^$]*\$", " ", title)
+    t = re.sub(r"[^\w\s\u4e00-\u9fff\-]", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0]
+    return t or "untitled"
+
+
+def download_pdf(base_id: str, version: str | None, dest: Path) -> None:
+    url = f"https://arxiv.org/pdf/{base_id}{version or ''}"
+    log(f"下载 {url}")
+    with requests.get(url, headers=UA, timeout=180, stream=True) as r:
+        r.raise_for_status()
+        if "pdf" not in r.headers.get("content-type", "").lower():
+            fail("返回内容不是 PDF, 可能被 arXiv 限流")
+        with dest.open("wb") as f:
+            for chunk in r.iter_content(1 << 16):
+                f.write(chunk)
+    if dest.stat().st_size < 50_000:
+        fail("PDF 过小, 下载可能失败")
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- PDF -> MD
+
+def parse_pymupdf(pdf: Path, work: Path) -> tuple[str, list[str]]:
+    import pymupdf
+    import pymupdf4llm
+
+    figures = work / "figures"
+    shutil.rmtree(figures, ignore_errors=True)
+    figures.mkdir(parents=True, exist_ok=True)
+    # pymupdf4llm 会清洗 image_path 中的路径, 必须用相对路径并在图纸目录内执行
+    cwd = Path.cwd()
+    try:
+        os.chdir(work)
+        with pymupdf.open(pdf.name) as doc:
+            chunks = pymupdf4llm.to_markdown(
+                doc,
+                write_images=True,
+                image_path="figures",
+                image_format="png",
+                dpi=150,
+                page_chunks=True,
+            )
+    finally:
+        os.chdir(cwd)
+
+    images = sorted(str(p.relative_to(work)) for p in figures.glob("*") if p.is_file())
+    parts: list[str] = []
+    for i, ch in enumerate(chunks, start=1):
+        page = ch.get("metadata", {}).get("page_number", i)
+        body = ch.get("text", "").strip()
+        parts.append(f"<!-- page: {page} -->\n\n{body}")
+    return "\n\n".join(parts) + "\n", images
+
+
+def parse_mineru(pdf: Path, work: Path) -> tuple[str, list[str]]:
+    exe = shutil.which("mineru") or shutil.which("magic-pdf")
+    if not exe:
+        fail(
+            "未安装 MinerU 命令行。两种办法:\n"
+            "  1) uv tool install 'mineru[core]'  (首次需下载模型, 约 1-2GB)\n"
+            "  2) 用 MinerU.app 导出 Markdown, 再执行: paper parse <id> --from-md <导出的.md>",
+            code=2,
+        )
+    out = Path(tempfile.mkdtemp(prefix="mineru-"))
+    log(f"调用 MinerU: {exe} -p {pdf.name} -o {out}")
+    proc = subprocess.run(
+        [exe, "-p", str(pdf), "-o", str(out), "-b", "pipeline"],
+        capture_output=True, text=True, timeout=1800,
+    )
+    if proc.returncode != 0:
+        fail(f"MinerU 失败:\n{proc.stderr[-2000:]}")
+    mds = sorted(out.rglob("*.md"))
+    if not mds:
+        fail("MinerU 未产出 markdown")
+    md = mds[0]
+    text = md.read_text(encoding="utf-8", errors="replace")
+    images = []
+    for img in md.parent.rglob("*"):
+        if img.is_file() and img.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+            target = work / "figures" / img.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(img, target)
+            images.append(str(target.relative_to(work)))
+            text = text.replace(f"{img.parent.name}/{img.name}", f"figures/{img.name}")
+    return text + "\n", images
+
+
+def import_markdown(md_path: Path, work: Path) -> tuple[str, list[str]]:
+    md_path = md_path.expanduser().resolve()
+    if not md_path.exists():
+        fail(f"找不到 markdown: {md_path}")
+    text = md_path.read_text(encoding="utf-8", errors="replace")
+    images: list[str] = []
+    for img in md_path.parent.rglob("*"):
+        if img.is_file() and img.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+            target = work / "figures" / img.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(img, target)
+            images.append(str(target.relative_to(work)))
+            text = text.replace(f"{img.parent.name}/{img.name}", f"figures/{img.name}")
+            text = text.replace(f"./{img.name}", f"figures/{img.name}")
+    return text, images
+
+
+def quality_report(md: str, pages: int) -> dict:
+    chars = len(md)
+    bad = md.count("\ufffd")
+    headings = len(re.findall(r"^#{1,6} ", md, re.M))
+    cpp = round(chars / max(pages, 1))
+    flags = []
+    if cpp < 500:
+        flags.append("text-per-page-low")
+    if bad > chars * 0.002:
+        flags.append("replacement-chars")
+    if headings < 3:
+        flags.append("no-headings")
+    return {
+        "chars": chars,
+        "chars_per_page": cpp,
+        "headings": headings,
+        "replacement_chars": bad,
+        "quality": "low" if flags else "ok",
+        "flags": flags,
+        "suggest_engine": "mineru" if flags else "",
+    }
+
+
+def run_parse(pdf: Path, work: Path, engine: str, from_md: Path | None) -> dict:
+    if from_md:
+        md, images = import_markdown(from_md, work)
+        engine_used = "mineru-import"
+    elif engine == "mineru":
+        md, images = parse_mineru(pdf, work)
+        engine_used = "mineru"
+    else:
+        md, images = parse_pymupdf(pdf, work)
+        engine_used = "pymupdf4llm"
+
+    import pymupdf
+    with pymupdf.open(pdf) as doc:
+        pages = doc.page_count
+    head = f"<!-- 由 {engine_used} 自动生成, 请勿手改; 原文 PDF: paper.pdf -->\n\n"
+    (work / "paper.md").write_text(head + md, encoding="utf-8")
+    q = quality_report(md, pages)
+    q["engine"] = engine_used
+    q["pages"] = pages
+    q["images"] = images
+    return q
+
+
+# ---------------------------------------------------------------- note
+
+def yaml_scalar(v: str) -> str:
+    return json.dumps(v, ensure_ascii=False)
+
+
+def yaml_list(vs: list[str]) -> str:
+    return "[" + ", ".join(json.dumps(v, ensure_ascii=False) for v in vs) + "]"
+
+
+DEFAULT_TEMPLATE = """---
+title: {{title}}
+title_zh: ""
+arxiv: {{arxiv}}
+authors: {{authors}}
+published: {{published}}
+arxiv_cats: {{cats}}
+primary_cat: {{primary_cat}}
+source_url: {{source_url}}
+type: ""
+topic: []
+topic_secondary: []
+maturity: ""
+status: inbox
+relevance:
+novelty:
+actionable:
+pdf: "[[paper.pdf]]"
+fulltext: "[[paper.md]]"
+concepts: []
+related: []
+read_at:
+parser: {{parser}}
+pdf_sha256: {{sha}}
+created: {{created}}
+---
+
+# {{title_raw}}
+
+> [!info] 元信息
+> {{authors_inline}} · {{published}} · {{cats_inline}} · [arXiv]({{url_raw}})
+
+## 一句话结论
+
+## 读前：三个问题
+1.
+2.
+3.
+
+## 术语表
+| 术语 | 英文 | 含义 |
+| --- | --- | --- |
+|  |  |  |
+
+## 问题与动机
+
+## 方法与机制
+
+```mermaid
+flowchart LR
+  A[输入] --> B[机制]
+```
+
+## 关键结果
+> 数字只能来自原文，并标注 §/页码。
+
+## 核心知识点
+1.
+
+## 局限与边界
+
+## 与已有知识的关系
+
+## 我的批注
+
+"""
+
+
+def render_note(meta: dict, q: dict, arxiv_label: str) -> str:
+    tpl_path = TEMPLATES / "paper-digest.md"
+    tpl = tpl_path.read_text(encoding="utf-8") if tpl_path.exists() else DEFAULT_TEMPLATE
+    values = {
+        "{{title}}": yaml_scalar(meta["title"]),
+        "{{title_raw}}": meta["title"],
+        "{{url_raw}}": f"https://arxiv.org/abs/{meta['base_id']}",
+        "{{arxiv}}": yaml_scalar(arxiv_label),
+        "{{authors}}": yaml_list(meta["authors"]),
+        "{{published}}": meta["published"],
+        "{{cats}}": yaml_list(meta["arxiv_cats"]),
+        "{{primary_cat}}": yaml_scalar(meta["primary_cat"]),
+        "{{source_url}}": yaml_scalar(f"https://arxiv.org/abs/{meta['base_id']}"),
+        "{{parser}}": yaml_scalar(q["engine"]),
+        "{{sha}}": yaml_scalar(q["sha256"]),
+        "{{created}}": date.today().isoformat(),
+        "{{authors_inline}}": ", ".join(meta["authors"][:4]),
+        "{{cats_inline}}": ", ".join(meta["arxiv_cats"][:3]),
+        "{{abstract}}": meta["abstract"],
+    }
+    for k, v in values.items():
+        tpl = tpl.replace(k, str(v))
+    return tpl
+
+
+def find_folder(base_id: str) -> Path | None:
+    if not SOURCES.exists():
+        return None
+    for p in SOURCES.iterdir():
+        if p.is_dir() and (p.name == base_id or p.name.startswith(base_id + " ")):
+            return p
+    return None
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_ingest(args: argparse.Namespace) -> None:
+    base_id, version = parse_target(args.target)
+    meta = fetch_meta(base_id)
+    folder = find_folder(base_id)
+    if folder and not args.force:
+        log(f"已存在: {folder} (加 --force 可重抓解析)")
+        print(folder / f"{folder.name}.md")
+        return
+
+    name = f"{base_id} - {short_title(meta['title'])}"
+    folder = SOURCES / name
+    folder.mkdir(parents=True, exist_ok=True)
+    pdf = folder / "paper.pdf"
+    if not pdf.exists() or args.force:
+        download_pdf(base_id, version, pdf)
+
+    q = run_parse(pdf, folder, args.engine, None)
+    q["sha256"] = sha256(pdf)
+    q["parsed_at"] = datetime.now().isoformat(timespec="seconds")
+
+    arxiv_label = f"{base_id}{version or ''}"
+    meta.update({"arxiv": arxiv_label, "version": version or "", "source_url": f"https://arxiv.org/abs/{arxiv_label}"})
+    (folder / "meta.json").write_text(
+        json.dumps({**meta, "parse": q}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    digest = folder / f"{folder.name}.md"
+    if not digest.exists():
+        digest.write_text(render_note(meta, q, arxiv_label), encoding="utf-8")
+
+    print(digest)
+    if q["quality"] == "low":
+        log(f"解析质量低: {', '.join(q['flags'])}; 建议 paper parse {base_id} --engine mineru")
+
+
+def cmd_parse(args: argparse.Namespace) -> None:
+    base_id, _ = parse_target(args.target)
+    folder = find_folder(base_id)
+    if not folder:
+        fail(f"未入库: {base_id}, 先执行 paper ingest")
+    pdf = folder / "paper.pdf"
+    if not pdf.exists():
+        fail("缺少 paper.pdf")
+    q = run_parse(pdf, folder, args.engine, Path(args.from_md) if args.from_md else None)
+    q["sha256"] = sha256(pdf)
+    q["parsed_at"] = datetime.now().isoformat(timespec="seconds")
+    meta_path = folder / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    meta["parse"] = q
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(folder / "paper.md")
+    log(f"解析完成: {q['engine']}, {q['pages']} 页, {q['chars']} 字符, 质量 {q['quality']}")
+
+
+def required_props() -> list[str]:
+    return ["title", "arxiv", "type", "topic", "maturity", "status"]
+
+
+def cmd_lint(_: argparse.Namespace) -> None:
+    digests = sorted(p for p in SOURCES.glob("*/*.md") if p.name != "paper.md") if SOURCES.exists() else []
+    notes = [p for p in VAULT.rglob("*.md") if ".obsidian" not in p.parts]
+    stems = {p.stem for p in notes}
+    files = {p.name for p in VAULT.rglob("*") if p.is_file()}
+
+    issues: list[tuple[str, str]] = []
+    for d in digests:
+        text = d.read_text(encoding="utf-8", errors="replace")
+        m = re.match(r"^---\n(.*?)\n---", text, re.S)
+        props: dict[str, str] = {}
+        if not m:
+            issues.append((str(d), "缺 frontmatter"))
+        else:
+            for line in m.group(1).splitlines():
+                if ":" in line and not line.startswith((" ", "-")):
+                    k, v = line.split(":", 1)
+                    props[k.strip()] = v.strip()
+        for k in required_props():
+            if not props.get(k):
+                issues.append((str(d), f"缺属性 {k}"))
+        for link in re.findall(r"\[\[([^\]|#]+)", text):
+            target = link.strip()
+            if target.startswith(("http://", "https://")):
+                continue
+            if Path(target).stem in stems or Path(target).name in files:
+                continue
+            issues.append((str(d), f"断链 [[{target}]]"))
+        if props.get("status") == "inbox":
+            age = (datetime.now() - datetime.fromtimestamp(d.stat().st_mtime)).days
+            if age > 7:
+                issues.append((str(d), f"在 inbox 滞留 {age} 天"))
+
+    names: dict[str, list[str]] = {}
+    for p in (VAULT / "20 Concepts").glob("*.md"):
+        names.setdefault(p.stem.casefold(), []).append(p.name)
+    for stem, dup in names.items():
+        if len(dup) > 1:
+            issues.append(("20 Concepts", f"同名概念卡: {', '.join(dup)}"))
+
+    print(f"# 论文库体检\n\n- 论文: {len(digests)}\n- 概念卡: {len(list((VAULT / '20 Concepts').glob('*.md')))}\n- 问题: {len(issues)}\n")
+    if issues:
+        print("| 位置 | 问题 |\n| --- | --- |")
+        for where, what in issues:
+            print(f"| `{where.replace(str(VAULT) + '/', '')}` | {what} |")
+    else:
+        print("未发现问题。")
+
+
+def cmd_list(_: argparse.Namespace) -> None:
+    digests = sorted(p for p in SOURCES.glob("*/*.md") if p.name != "paper.md") if SOURCES.exists() else []
+    print(f"{'状态':<10} {'年份':<6} {'主题':<24} 标题")
+    for d in digests:
+        text = d.read_text(encoding="utf-8", errors="replace")
+        m = re.match(r"^---\n(.*?)\n---", text, re.S)
+        props: dict[str, str] = {}
+        if m:
+            for line in m.group(1).splitlines():
+                if ":" in line and not line.startswith((" ", "-")):
+                    k, v = line.split(":", 1)
+                    props[k.strip()] = v.strip().strip('"')
+        title = props.get("title", d.parent.name)
+        topic = props.get("topic", "").strip("[]").replace('"', "")
+        print(f"{props.get('status', '?'):<10} {props.get('published', '?')[:4]:<6} {topic:<24} {title[:70]}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="paper", description="论文入库/解析/体检")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("ingest", help="抓取并入库")
+    p.add_argument("target")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--engine", choices=["auto", "pymupdf", "mineru"], default="auto")
+    p.set_defaults(func=cmd_ingest)
+
+    p = sub.add_parser("parse", help="重新解析 PDF")
+    p.add_argument("target")
+    p.add_argument("--engine", choices=["auto", "pymupdf", "mineru"], default="auto")
+    p.add_argument("--from-md", help="使用 MinerU 等工具导出的 markdown")
+    p.set_defaults(func=cmd_parse)
+
+    p = sub.add_parser("lint", help="检查属性/断链/滞留")
+    p.set_defaults(func=cmd_lint)
+
+    p = sub.add_parser("list", help="列出论文")
+    p.set_defaults(func=cmd_list)
+
+    args = ap.parse_args()
+    if getattr(args, "engine", "") in {"auto", "pymupdf"}:
+        args.engine = "pymupdf"
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
