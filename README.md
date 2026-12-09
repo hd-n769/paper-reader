@@ -158,7 +158,7 @@ cd frontend && npm run dev
 
 改完配置后重启 OpenCode，用 `opencode mcp list` 确认。细节见 [`mcp/README.md`](mcp/README.md)。
 
-OpenCode skills（`paper-ingest`、`paper-digest`、`concept-distill`、`vault-lint`、`trend-radar`、`code-jump`）实体在 `~/通用项目/SKILLs/`，通过软链接入 `~/.config/opencode/skills/`；旧命令行脚本归档在本仓库 `scripts/legacy-paper`。
+OpenCode skills：论文库工作流已合并为一个 `paper` skill（入库/精读/概念/体检/趋势五合一，实体在 `~/通用项目/SKILLs/paper/`），另有 `code-jump`；通过软链接入 `~/.config/opencode/skills/`。旧命令行脚本归档在本仓库 `scripts/legacy-paper`。
 
 ## 已知限制
 
