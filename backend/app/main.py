@@ -1,7 +1,10 @@
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+import yaml
 from fastapi import FastAPI, HTTPException, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -10,7 +13,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import llm, vault
-from .config import PROJECT, public_settings, save_settings
+from .config import PROJECT, VAULT, public_settings, save_settings
 from .ingest import ingest_arxiv, ingest_upload, reparse
 from .translator import cached_map, translate_blocks
 
@@ -74,6 +77,59 @@ class SettingsRequest(BaseModel):
 @app.get("/api/health")
 def health():
     return {"ok": True, "vault": str(vault.SOURCES), "paper_count": len(vault.list_papers())}
+
+
+REQUIRED_PROPS = ("title", "arxiv", "type", "topic", "maturity", "status")
+
+
+@app.get("/api/lint")
+def lint_vault():
+    """论文库体检：缺属性、断链、inbox 滞留、概念卡重名。供 vault-lint skill / 前端调用。"""
+    sources = vault.SOURCES
+    digests = sorted(p for p in sources.glob("*/*.md") if p.name != "paper.md") if sources.exists() else []
+    notes = [p for p in VAULT.rglob("*.md") if ".obsidian" not in p.parts]
+    stems = {p.stem for p in notes}
+    files = {p.name for p in VAULT.rglob("*") if p.is_file()}
+
+    issues: list[dict] = []
+    for d in digests:
+        rel = str(d.relative_to(VAULT))
+        text = d.read_text(encoding="utf-8", errors="replace")
+        m = re.match(r"^---\n(.*?)\n---", text, re.S)
+        if not m:
+            issues.append({"where": rel, "level": "info", "what": "缺 frontmatter"})
+            continue
+        try:
+            fm = yaml.safe_load(m.group(1)) or {}
+        except yaml.YAMLError:
+            issues.append({"where": rel, "level": "warn", "what": "frontmatter 解析失败"})
+            continue
+        for key in REQUIRED_PROPS:
+            value = fm.get(key)
+            if not value or (isinstance(value, (list, str)) and not value):
+                issues.append({"where": rel, "level": "warn", "what": f"缺属性 {key}"})
+        for link in re.findall(r"\[\[([^\]|#]+)", text):
+            target = link.strip()
+            if target.startswith(("http://", "https://")):
+                continue
+            if Path(target).stem in stems or Path(target).name in files:
+                continue
+            issues.append({"where": rel, "level": "error", "what": f"断链 [[{target}]]"})
+        if str(fm.get("status") or "") == "inbox":
+            age = (datetime.now() - datetime.fromtimestamp(d.stat().st_mtime)).days
+            if age > 7:
+                issues.append({"where": rel, "level": "info", "what": f"inbox 滞留 {age} 天"})
+
+    concept_dir = VAULT / "20 Concepts"
+    concept_count = len(list(concept_dir.glob("*.md"))) if concept_dir.exists() else 0
+    names: dict[str, list[str]] = {}
+    for p in concept_dir.glob("*.md"):
+        names.setdefault(p.stem.casefold(), []).append(p.name)
+    for dup in names.values():
+        if len(dup) > 1:
+            issues.append({"where": "20 Concepts", "level": "warn", "what": f"同名概念卡: {', '.join(dup)}"})
+
+    return {"papers": len(digests), "concepts": concept_count, "issues": issues}
 
 
 @app.get("/api/papers")

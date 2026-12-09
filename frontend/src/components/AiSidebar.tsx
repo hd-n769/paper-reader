@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Bot,
   Loader2,
@@ -23,6 +23,9 @@ type Props = {
   onClose: () => void;
   settings: Settings | null;
   onOpenSettings: () => void;
+  onJumpToPage?: (page: number) => void;
+  width?: number;
+  onResize?: (width: number) => void;
 };
 
 const SUGGESTIONS = [
@@ -42,6 +45,9 @@ export default function AiSidebar({
   onClose,
   settings,
   onOpenSettings,
+  onJumpToPage,
+  width,
+  onResize,
 }: Props) {
   const storageKey = `pr-chat:${paperId}`;
   const [messages, setMessages] = useState<ChatMsg[]>(() => {
@@ -56,6 +62,34 @@ export default function AiSidebar({
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const dragInfo = useRef<{ startX: number; startW: number } | null>(null);
+  const [resizing, setResizing] = useState(false);
+
+  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    dragInfo.current = { startX: e.clientX, startW: width ?? 384 };
+    setResizing(true);
+    document.body.classList.add("col-resizing");
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* 合成事件/旧内核下可能失败，忽略 */
+    }
+  };
+  const moveResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragInfo.current) return;
+    const w = Math.min(720, Math.max(280, dragInfo.current.startW + (dragInfo.current.startX - e.clientX)));
+    onResize?.(w);
+  };
+  const endResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    dragInfo.current = null;
+    setResizing(false);
+    document.body.classList.remove("col-resizing");
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(messages));
@@ -128,7 +162,20 @@ export default function AiSidebar({
   const configured = settings?.protocol === "mock" || !!settings?.has_key;
 
   return (
-    <aside className={`ai-panel ${open ? "open" : ""}`}>
+    <aside
+      className={`ai-panel ${open ? "open" : ""} ${resizing ? "dragging" : ""}`}
+      style={{ "--ai-w": `${width ?? 384}px` } as CSSProperties}
+    >
+      {open && (
+        <div
+          className="ai-resizer"
+          title="拖拽调整宽度，双击恢复默认"
+          onPointerDown={startResize}
+          onPointerMove={moveResize}
+          onPointerUp={endResize}
+          onDoubleClick={() => onResize?.(384)}
+        />
+      )}
       <div className="ai-head">
         <div className="ai-title">
           <Bot size={17} />
@@ -187,7 +234,7 @@ export default function AiSidebar({
             <div className="msg-body">
               {m.role === "assistant" ? (
                 m.content ? (
-                  <Markdown paperId={paperId} compact>
+                  <Markdown paperId={paperId} compact onCitation={onJumpToPage}>
                     {m.content}
                   </Markdown>
                 ) : (

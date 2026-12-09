@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -138,6 +138,10 @@ export default function Reader({ settings, onSettings }: Props) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [toast, setToast] = useState("");
   const [reparsing, setReparsing] = useState<string | null>(null);
+  const [aiWidth, setAiWidth] = useState(() => {
+    const w = Number(localStorage.getItem("pr-ai-width"));
+    return w >= 280 && w <= 720 ? w : 384;
+  });
 
   const articleRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -153,6 +157,8 @@ export default function Reader({ settings, onSettings }: Props) {
       .then((d) => {
         setDetail(d);
         setTranslations(d.translations || {});
+        const m = /^#p(\d+)$/.exec(window.location.hash);
+        if (m) window.setTimeout(() => jumpToPage(Number(m[1])), 200);
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
@@ -263,6 +269,26 @@ export default function Reader({ settings, onSettings }: Props) {
     }
   };
 
+  // 跳到某页第一个块（AI 回答里的 [p.N] 引用、深链 #pN 都走这里）
+  const changeAiWidth = useCallback((w: number) => {
+    setAiWidth(w);
+    localStorage.setItem("pr-ai-width", String(w));
+  }, []);
+
+  const jumpToPage = useCallback(
+    (page: number) => {
+      const el = document.querySelector(`[data-page="${page}"]`);
+      if (!el) {
+        notify(`第 ${page} 页不存在`);
+        return;
+      }
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.add("block-flash");
+      window.setTimeout(() => el.classList.remove("block-flash"), 1800);
+    },
+    [],
+  );
+
   const onMouseUp = () => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !articleRef.current) {
@@ -346,7 +372,7 @@ export default function Reader({ settings, onSettings }: Props) {
   const quality = detail.paper.meta?.parse?.quality;
 
   return (
-    <div className="reader">
+    <div className="reader" style={{ "--ai-w": `${aiWidth}px` } as CSSProperties}>
       <ScrollProgress targetRef={scrollRef} />
 
       <header className="reader-top">
@@ -461,6 +487,9 @@ export default function Reader({ settings, onSettings }: Props) {
           onClose={() => setSidebarOpen(false)}
           settings={settings}
           onOpenSettings={onSettings}
+          onJumpToPage={jumpToPage}
+          width={aiWidth}
+          onResize={changeAiWidth}
         />
       </div>
 

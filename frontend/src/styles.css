@@ -627,7 +627,7 @@ button.model-status:hover {
   grid-template-columns: 236px minmax(0, 1fr);
 }
 .reader-body.with-ai {
-  grid-template-columns: 236px minmax(0, 1fr) 384px;
+  grid-template-columns: 236px minmax(0, 1fr) var(--ai-w, 384px);
 }
 
 .outline {
@@ -756,6 +756,25 @@ button.model-status:hover {
   margin: 0 -10px 2px;
   border-radius: 7px;
   transition: background 0.12s;
+  scroll-margin-top: 64px;
+}
+.block.block-flash {
+  animation: blockFlash 1.8s ease;
+}
+@keyframes blockFlash {
+  0%,
+  40% {
+    background: rgba(47, 95, 208, 0.22);
+  }
+  100% {
+    background: transparent;
+  }
+}
+.citation-link {
+  color: #2f5fd0;
+  text-decoration: underline dotted;
+  cursor: pointer;
+  font-weight: 500;
 }
 .block:hover {
   background: rgba(20, 30, 45, 0.025);
@@ -994,9 +1013,11 @@ button.model-status:hover {
 /* ---------------- AI panel ---------------- */
 .ai-panel {
   display: none;
+  position: relative;
   flex-direction: column;
+  width: var(--ai-w, 384px);
   border-left: 1px solid var(--line);
-  background: #fbfaf7;
+  background: var(--panel);
   min-height: 0;
 }
 .ai-panel.open {
@@ -1265,6 +1286,25 @@ button.model-status:hover {
   text-overflow: ellipsis;
 }
 
+.ai-resizer {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 6;
+  touch-action: none;
+}
+.ai-resizer:hover,
+body.col-resizing .ai-resizer {
+  background: rgba(47, 95, 208, 0.18);
+}
+body.col-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
 .ai-fab {
   position: fixed;
   right: 22px;
@@ -1444,7 +1484,7 @@ button.model-status:hover {
     top: 57px;
     right: 0;
     bottom: 0;
-    width: min(92vw, 400px);
+    width: min(92vw, var(--ai-w, 400px));
     z-index: 60;
     box-shadow: -20px 0 50px rgba(40, 50, 70, 0.14);
   }
