@@ -61,11 +61,26 @@ type BlockItemProps = {
 
 const noTranslate = (b: Block) => SKIP_TRANSLATE.has(b.kind) || !!b.ut;
 
-/** 在元素内定位 text 并用 CSS Highlight API 高亮（跨节点、不改 DOM）。成功返回 true。 */
+/** 可见文本：剔除 KaTeX 的隐藏 MathML 副本（textContent 会把公式文本算两遍，导致定位错位） */
+function isVisibleNode(n: Node): boolean {
+  const el = n.parentElement;
+  return !el?.closest('.katex-mathml, [aria-hidden="true"], .tr-mark');
+}
+
+function visibleText(el: HTMLElement): string {
+  let out = "";
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    if (isVisibleNode(walker.currentNode)) out += walker.currentNode.textContent ?? "";
+  }
+  return out;
+}
+
+/** 在元素可见文本内定位 text，用 CSS Highlight API 高亮（跨节点、不改 DOM）。成功返回 true。 */
 function highlightSentence(el: HTMLElement, text: string): boolean {
   const w = window as any;
   if (!w.Highlight || !CSS.highlights) return false;
-  const all = el.textContent || "";
+  const all = visibleText(el);
   const idx = all.indexOf(text);
   if (idx < 0) return false;
   const end = idx + text.length;
@@ -77,6 +92,7 @@ function highlightSentence(el: HTMLElement, text: string): boolean {
   let endOff = 0;
   while (walker.nextNode()) {
     const n = walker.currentNode as Text;
+    if (!isVisibleNode(n)) continue;
     const len = n.textContent?.length ?? 0;
     if (!startNode && pos + len > idx) {
       startNode = n;
@@ -486,13 +502,11 @@ export default function Reader({ settings, onSettings }: Props) {
           ? selBlock.querySelector(".block-translation")
           : selBlock.querySelector(".block-original")) as HTMLElement | null;
         if (sourceEl) {
-          // 剥掉「译」角标等装饰元素，避免污染对齐输入
-          const clone = sourceEl.cloneNode(true) as HTMLElement;
-          clone.querySelector(".tr-mark")?.remove();
           const myReq = ++locateReq.current;
           clearSentenceHighlight();
+          // target = 待高亮侧的可见文本（模型直接在里面挑对应片段）
           void api
-            .locate((clone.textContent || "").slice(0, 12000), text)
+            .locate(visibleText(target as HTMLElement).slice(0, 12000), text)
             .then((res) => {
               if (myReq !== locateReq.current || !res.text) return;
               if (highlightSentence(target as HTMLElement, res.text)) {

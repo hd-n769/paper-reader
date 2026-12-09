@@ -61,11 +61,11 @@ export const api = {
   reparse: (paperId: string, engine = "pymupdf") =>
     j<{ parse: any }>(`/api/papers/${encodeURIComponent(paperId)}/reparse?engine=${engine}`, { method: "POST" }),
 
-  locate: (source: string, query: string) =>
+  locate: (target: string, query: string) =>
     j<{ text: string | null }>("/api/locate", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ source, query }),
+      body: JSON.stringify({ target, query }),
     }),
 };
 

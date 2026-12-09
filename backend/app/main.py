@@ -223,7 +223,7 @@ async def translate(req: TranslateRequest):
 
 
 class LocateRequest(BaseModel):
-    source: str = Field(min_length=1, max_length=20000)
+    target: str = Field(min_length=1, max_length=20000)
     query: str = Field(min_length=1, max_length=4000)
 
 
@@ -232,23 +232,24 @@ _locate_cache: dict[tuple[str, str], str | None] = {}
 
 @app.post("/api/locate")
 async def locate(req: LocateRequest):
-    """句级对齐：在 source（完整文本）中找出与 query（另一侧语言的选中片段）对应的连续片段。"""
-    ck = (req.source[:2000], req.query)
+    """句级对齐：target 是待高亮侧的完整文本，query 是用户从对应译文/原文中选中的片段。
+    模型在 target 中挑出与 query 语义对应的连续片段（逐字存在），前端做精确高亮。"""
+    ck = (req.target[:2000], req.query)
     if ck in _locate_cache:
         return {"text": _locate_cache[ck]}
-    prompt = f"""你是精确的文本对齐器。下面给出一段完整文本，以及用户从它的译文/原文中选中的一个片段。
-在完整文本中找出与选中片段语义对应的片段。
+    prompt = f"""你是精确的文本对齐器。下面给出一篇论文某一段落的完整文本（A），以及用户从它的对应译文/原文中选中的一段文字（B）。
+在 A 中找出与 B 语义对应的片段。
 
 要求：
-- 只输出完整文本中连续存在、逐字一致的片段（保持原文的大小写、标点、空格）；
+- 只输出 A 中连续存在、逐字一致的片段（保持 A 的大小写、标点、空格）；
 - 不要改写、不要翻译、不要解释、不要加引号；
-- 跨句时输出完整的连续范围；
+- 对应范围跨句时，输出完整的连续范围；
 - 找不到就只输出 NOT_FOUND。
 
-完整文本：
-{req.source}
+A（完整文本）：
+{req.target}
 
-选中片段：
+B（选中片段）：
 {req.query}"""
     try:
         raw = await llm.complete(
@@ -264,7 +265,7 @@ async def locate(req: LocateRequest):
         _locate_cache[ck] = None
         return {"text": None}
     text = text.strip().strip('"“”「」‘’《》')
-    if not text or text not in req.source or len(text) > len(req.source):
+    if not text or text not in req.target:
         _locate_cache[ck] = None
         return {"text": None}
     if len(_locate_cache) > 500:
