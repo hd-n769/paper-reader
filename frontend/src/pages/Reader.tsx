@@ -424,6 +424,27 @@ export default function Reader({ settings, onSettings }: Props) {
     const rect = range.getBoundingClientRect();
     const node = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
     const block = node?.closest("[data-block-id]") as HTMLElement | null;
+
+    // 划选译文 → 同步标亮对应原文；划选原文 → 标亮对应译文（块级对照）
+    const selBlock = node?.closest(".block") as HTMLElement | null;
+    if (selBlock) {
+      const inTranslation = !!node?.closest(".block-translation");
+      const target = inTranslation
+        ? selBlock.querySelector(".block-original")
+        : selBlock.querySelector(".block-translation");
+      if (target) {
+        target.classList.remove("sync-flash");
+        void (target as HTMLElement).offsetWidth;
+        target.classList.add("sync-flash");
+        window.setTimeout(() => target.classList.remove("sync-flash"), 2600);
+      }
+      // 划选的是译文时不弹引用浮层（引用原文更有意义），只做对照高亮
+      if (inTranslation) {
+        setSelection(null);
+        return;
+      }
+    }
+
     setSelection({
       text: text.slice(0, 4000),
       page: block?.dataset.page ? Number(block.dataset.page) : undefined,
