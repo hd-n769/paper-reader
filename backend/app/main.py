@@ -222,6 +222,57 @@ async def translate(req: TranslateRequest):
     return {"translations": result}
 
 
+class LocateRequest(BaseModel):
+    source: str = Field(min_length=1, max_length=20000)
+    query: str = Field(min_length=1, max_length=4000)
+
+
+_locate_cache: dict[tuple[str, str], str | None] = {}
+
+
+@app.post("/api/locate")
+async def locate(req: LocateRequest):
+    """句级对齐：在 source（完整文本）中找出与 query（另一侧语言的选中片段）对应的连续片段。"""
+    ck = (req.source[:2000], req.query)
+    if ck in _locate_cache:
+        return {"text": _locate_cache[ck]}
+    prompt = f"""你是精确的文本对齐器。下面给出一段完整文本，以及用户从它的译文/原文中选中的一个片段。
+在完整文本中找出与选中片段语义对应的片段。
+
+要求：
+- 只输出完整文本中连续存在、逐字一致的片段（保持原文的大小写、标点、空格）；
+- 不要改写、不要翻译、不要解释、不要加引号；
+- 跨句时输出完整的连续范围；
+- 找不到就只输出 NOT_FOUND。
+
+完整文本：
+{req.source}
+
+选中片段：
+{req.query}"""
+    try:
+        raw = await llm.complete(
+            "你只输出文本对齐结果，不输出任何其他内容。",
+            [{"role": "user", "content": prompt}],
+            max_tokens=800,
+            no_thinking=True,
+        )
+    except llm.LLMError:
+        return {"text": None}
+    text = raw.strip()
+    if text.upper().startswith("NOT_FOUND") or not text:
+        _locate_cache[ck] = None
+        return {"text": None}
+    text = text.strip().strip('"“”「」‘’《》')
+    if not text or text not in req.source or len(text) > len(req.source):
+        _locate_cache[ck] = None
+        return {"text": None}
+    if len(_locate_cache) > 500:
+        _locate_cache.clear()
+    _locate_cache[ck] = text
+    return {"text": text}
+
+
 @app.get("/api/settings")
 def get_settings():
     return public_settings()

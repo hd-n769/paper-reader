@@ -255,6 +255,8 @@ export default function AiSidebar({
     const content = (preset ?? input).trim();
     if (!content || streaming) return;
     setInput("");
+    // 引用已随本次请求送出，清空挂条
+    onClearQuotes();
     await runStream([...messages, { role: "user" as const, content }]);
   };
 

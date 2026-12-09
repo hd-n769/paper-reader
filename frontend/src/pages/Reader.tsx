@@ -14,12 +14,14 @@ import {
   Settings2,
   TriangleAlert,
   X,
+  Zap,
 } from "lucide-react";
 import { api } from "../api";
 import type { Block, CitationTarget, PaperDetail, Quote, Settings } from "../types";
 import Markdown from "../components/Markdown";
 import Outline from "../components/Outline";
 import AiSidebar from "../components/AiSidebar";
+import QuickAsk from "../components/QuickAsk";
 
 type Props = {
   settings: Settings | null;
@@ -58,6 +60,46 @@ type BlockItemProps = {
 };
 
 const noTranslate = (b: Block) => SKIP_TRANSLATE.has(b.kind) || !!b.ut;
+
+/** 在元素内定位 text 并用 CSS Highlight API 高亮（跨节点、不改 DOM）。成功返回 true。 */
+function highlightSentence(el: HTMLElement, text: string): boolean {
+  const w = window as any;
+  if (!w.Highlight || !CSS.highlights) return false;
+  const all = el.textContent || "";
+  const idx = all.indexOf(text);
+  if (idx < 0) return false;
+  const end = idx + text.length;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  let startNode: Text | null = null;
+  let endNode: Text | null = null;
+  let startOff = 0;
+  let endOff = 0;
+  while (walker.nextNode()) {
+    const n = walker.currentNode as Text;
+    const len = n.textContent?.length ?? 0;
+    if (!startNode && pos + len > idx) {
+      startNode = n;
+      startOff = idx - pos;
+    }
+    if (pos + len >= end) {
+      endNode = n;
+      endOff = end - pos;
+      break;
+    }
+    pos += len;
+  }
+  if (!startNode || !endNode) return false;
+  const range = document.createRange();
+  range.setStart(startNode, startOff);
+  range.setEnd(endNode, endOff);
+  CSS.highlights.set("sync-sentence", new w.Highlight(range));
+  return true;
+}
+
+function clearSentenceHighlight() {
+  CSS.highlights?.delete("sync-sentence");
+}
 
 // memo 化：滚动进度等父级状态更新时，未变化的块不重渲染，避免图片/KaTeX 闪屏
 const BlockItem = memo(function BlockItem({
@@ -147,6 +189,7 @@ export default function Reader({ settings, onSettings }: Props) {
     return w >= 280 && w <= 720 ? w : 384;
   });
   const [quizTrigger, setQuizTrigger] = useState(0);
+  const [quickAsk, setQuickAsk] = useState<{ quote: Quote; x: number; y: number } | null>(null);
 
   const articleRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -155,6 +198,7 @@ export default function Reader({ settings, onSettings }: Props) {
   const scrollTimer = useRef<number | null>(null);
   const saveTimer = useRef<number | null>(null);
   const lastRestored = useRef(-1);
+  const locateReq = useRef(0);
 
   // ---- 阅读位置记忆：按块锚点保存（比纯 scrollTop 抗图片加载位移） ----
   const scrollKey = `pr-scroll:${paperId}`;
@@ -425,7 +469,7 @@ export default function Reader({ settings, onSettings }: Props) {
     const node = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
     const block = node?.closest("[data-block-id]") as HTMLElement | null;
 
-    // 划选译文 → 同步标亮对应原文；划选原文 → 标亮对应译文（块级对照）
+    // 划选译文 → 同步标亮对应原文；划选原文 → 标亮对应译文（块级即时 + 句级精确定位）
     const selBlock = node?.closest(".block") as HTMLElement | null;
     if (selBlock) {
       const inTranslation = !!node?.closest(".block-translation");
@@ -437,6 +481,27 @@ export default function Reader({ settings, onSettings }: Props) {
         void (target as HTMLElement).offsetWidth;
         target.classList.add("sync-flash");
         window.setTimeout(() => target.classList.remove("sync-flash"), 2600);
+        // 句级精确对齐：后台调 /api/locate，把高亮缩小到对应句子
+        const sourceEl = (inTranslation
+          ? selBlock.querySelector(".block-translation")
+          : selBlock.querySelector(".block-original")) as HTMLElement | null;
+        if (sourceEl) {
+          // 剥掉「译」角标等装饰元素，避免污染对齐输入
+          const clone = sourceEl.cloneNode(true) as HTMLElement;
+          clone.querySelector(".tr-mark")?.remove();
+          const myReq = ++locateReq.current;
+          clearSentenceHighlight();
+          void api
+            .locate((clone.textContent || "").slice(0, 12000), text)
+            .then((res) => {
+              if (myReq !== locateReq.current || !res.text) return;
+              if (highlightSentence(target as HTMLElement, res.text)) {
+                (target as HTMLElement).classList.remove("sync-flash");
+                window.setTimeout(clearSentenceHighlight, 8000);
+              }
+            })
+            .catch(() => {});
+        }
       }
       // 划选的是译文时不弹引用浮层（引用原文更有意义），只做对照高亮
       if (inTranslation) {
@@ -661,6 +726,15 @@ export default function Reader({ settings, onSettings }: Props) {
           </button>
           <button
             onClick={() => {
+              setQuickAsk({ quote: { text: selection.text, page: selection.page }, x: selection.x, y: selection.y });
+              setSelection(null);
+            }}
+            title="打开独立小窗快速问答，不影响主助手对话"
+          >
+            <Zap size={14} /> 快问
+          </button>
+          <button
+            onClick={() => {
               navigator.clipboard.writeText(selection.text);
               notify("已复制。");
               setSelection(null);
@@ -672,6 +746,17 @@ export default function Reader({ settings, onSettings }: Props) {
             <X size={14} />
           </button>
         </div>
+      )}
+
+      {quickAsk && (
+        <QuickAsk
+          paperId={paperId}
+          quote={quickAsk.quote}
+          x={quickAsk.x}
+          y={quickAsk.y}
+          onClose={() => setQuickAsk(null)}
+          onCitation={jumpToCitation}
+        />
       )}
 
       {toast && <div className="toast">{toast}</div>}
