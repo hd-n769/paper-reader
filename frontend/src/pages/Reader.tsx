@@ -69,8 +69,10 @@ const BlockItem = memo(function BlockItem({
   onQuote,
 }: BlockItemProps) {
   const translatedClean = translated?.trim() ?? "";
-  const showOriginal = mode !== "translated" || !translatedClean || translatedClean === block.text.trim();
+  // 译文模式下原文始终保留：已翻译的块以「参照」样式高亮显示，便于对照
+  const showOriginal = true;
   const showTranslation = mode !== "original" && !!translatedClean && translatedClean !== block.text.trim();
+  const originalRef = mode === "translated" && showTranslation;
   return (
     <div
       id={block.id}
@@ -97,7 +99,7 @@ const BlockItem = memo(function BlockItem({
         </div>
       )}
       {showOriginal && (
-        <div className="block-original">
+        <div className={`block-original ${originalRef ? "ref" : ""}`}>
           {block.kind === "figure_text" ? (
             <div className="figuretext-card">
               <div className="figuretext-label">图中文字（自动识别）</div>
