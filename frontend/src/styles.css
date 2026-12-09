@@ -955,6 +955,9 @@ button.model-status:hover {
   background: rgba(20, 30, 45, 0.06);
   padding: 0.1em 0.35em;
   border-radius: 4px;
+  /* 长代码片段/长 URL 必须换行，否则侧栏里会被水平裁掉，看起来像输出不完整 */
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .markdown pre {
   background: #f4f2ec;
@@ -980,6 +983,15 @@ button.model-status:hover {
   margin: 14px 0;
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+/* 侧栏窄：表格单元格内容允许断行，避免整表被横向裁掉 */
+.markdown.compact .table-wrap {
+  overflow-x: visible;
+}
+.markdown.compact table td,
+.markdown.compact table th {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .markdown table {
   border-collapse: collapse;

@@ -90,22 +90,42 @@ async def complete(system: str, messages: list[dict], max_tokens: int = 2000, no
         raise LLMError("尚未配置模型：请打开右上角“模型设置”填写 Base URL、模型名和 API Key。")
 
     url, headers = endpoints(settings)
-    body = _payload(settings, messages, system, max_tokens, False, no_thinking)
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20)) as client:
-            r = await client.post(url, headers=headers, json=body)
-    except httpx.HTTPError as e:
-        raise LLMError(f"连接模型服务失败：{e}") from e
-    if r.status_code >= 400:
-        detail = r.text[:300]
-        raise LLMError(f"模型返回 {r.status_code}：{detail}")
-    try:
-        return _extract_text(r.json())
-    except (json.JSONDecodeError, KeyError) as e:
-        raise LLMError("无法解析模型响应") from e
+    convo = list(messages)
+    parts: list[str] = []
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20)) as client:
+        for _round in range(3):
+            body = _payload(settings, convo, system, max_tokens, False, no_thinking)
+            try:
+                r = await client.post(url, headers=headers, json=body)
+            except httpx.HTTPError as e:
+                raise LLMError(f"连接模型服务失败：{e}") from e
+            if r.status_code >= 400:
+                detail = r.text[:300]
+                raise LLMError(f"模型返回 {r.status_code}：{detail}")
+            try:
+                data = r.json()
+            except json.JSONDecodeError as e:
+                raise LLMError("无法解析模型响应") from e
+            text = _extract_text(data)
+            parts.append(text)
+            finish = (data.get("choices") or [{}])[0].get("finish_reason") if "choices" in data else None
+            if finish != "length" or not text:
+                break
+            # 截断续写：翻译长批次也能拿完整结果
+            convo = convo + [
+                {"role": "assistant", "content": text},
+                {"role": "user", "content": "你的输出因长度限制被截断了。从中断处直接继续，不要重复已有内容，不要任何解释。"},
+            ]
+    return "".join(parts)
 
 
-async def stream(system: str, messages: list[dict], max_tokens: int = 3000) -> AsyncIterator[str]:
+async def stream(
+    system: str,
+    messages: list[dict],
+    max_tokens: int = 3000,
+    no_thinking: bool = False,
+    max_rounds: int = 3,
+) -> AsyncIterator[str]:
     settings = load_settings()
     protocol = settings.get("protocol", "openai")
     if protocol == "mock":
@@ -118,35 +138,54 @@ async def stream(system: str, messages: list[dict], max_tokens: int = 3000) -> A
         raise LLMError("尚未配置模型：请打开右上角“模型设置”。")
 
     url, headers = endpoints(settings)
-    body = _payload(settings, messages, system, max_tokens, True)
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=20)) as client:
-            async with client.stream("POST", url, headers=headers, json=body) as r:
-                if r.status_code >= 400:
-                    detail = (await r.aread())[:300].decode("utf-8", "replace")
-                    raise LLMError(f"模型返回 {r.status_code}：{detail}")
-                async for line in r.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        obj = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    if protocol == "anthropic":
-                        if obj.get("type") == "content_block_delta":
-                            text = (obj.get("delta") or {}).get("text")
+    convo = list(messages)
+    for _round in range(max_rounds):
+        body = _payload(settings, convo, system, max_tokens, True, no_thinking)
+        finish = None
+        collected: list[str] = []
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=20)) as client:
+                async with client.stream("POST", url, headers=headers, json=body) as r:
+                    if r.status_code >= 400:
+                        detail = (await r.aread())[:300].decode("utf-8", "replace")
+                        raise LLMError(f"模型返回 {r.status_code}：{detail}")
+                    async for line in r.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        if protocol == "anthropic":
+                            if obj.get("type") == "content_block_delta":
+                                text = (obj.get("delta") or {}).get("text")
+                                if text:
+                                    collected.append(text)
+                                    yield text
+                            if obj.get("type") == "message_delta":
+                                finish = obj.get("delta", {}).get("stop_reason") or finish
+                        else:
+                            choice = (obj.get("choices") or [{}])[0]
+                            delta = choice.get("delta") or {}
+                            text = delta.get("content")
                             if text:
+                                collected.append(text)
                                 yield text
-                    else:
-                        delta = ((obj.get("choices") or [{}])[0].get("delta") or {})
-                        text = delta.get("content")
-                        if text:
-                            yield text
-    except httpx.HTTPError as e:
-        raise LLMError(f"连接模型服务失败：{e}") from e
+                            if choice.get("finish_reason"):
+                                finish = choice["finish_reason"]
+        except httpx.HTTPError as e:
+            raise LLMError(f"连接模型服务失败：{e}") from e
+        if finish != "length" or not collected:
+            return
+        # 输出被 max_tokens 截断：带上已有内容让模型接着写，避免半句话戛然而止
+        partial = "".join(collected)
+        convo = convo + [
+            {"role": "assistant", "content": partial},
+            {"role": "user", "content": "你的输出因长度限制被截断了。从中断处直接继续，不要重复已有内容，不要重新开头，也不要任何解释。"},
+        ]
 
 
 async def test_connection() -> dict:
