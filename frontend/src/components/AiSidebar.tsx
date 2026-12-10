@@ -13,6 +13,7 @@ import {
 import { streamChat } from "../api";
 import type { ChatMsg, CitationTarget, Quote, Settings } from "../types";
 import Markdown from "./Markdown";
+import { rangeText } from "../text";
 
 type Props = {
   paperId: string;
@@ -115,7 +116,7 @@ export default function AiSidebar({
 
   const onMouseUp = () => {
     const sel = window.getSelection();
-    const text = sel?.toString().trim() ?? "";
+    const text = sel && !sel.isCollapsed ? rangeText(sel.getRangeAt(0)) : "";
     if (!sel || sel.isCollapsed || !text) {
       clearSelPopup();
       return;

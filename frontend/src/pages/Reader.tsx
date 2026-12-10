@@ -22,6 +22,7 @@ import Markdown from "../components/Markdown";
 import Outline from "../components/Outline";
 import AiSidebar from "../components/AiSidebar";
 import QuickAsk from "../components/QuickAsk";
+import { rangeText } from "../text";
 
 type Props = {
   settings: Settings | null;
@@ -479,7 +480,7 @@ export default function Reader({ settings, onSettings }: Props) {
     }
     const range = sel.getRangeAt(0);
     if (!articleRef.current.contains(range.commonAncestorContainer)) return;
-    const text = sel.toString().trim();
+    const text = rangeText(range);
     if (text.length < 2) return;
     const rect = range.getBoundingClientRect();
     const node = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
