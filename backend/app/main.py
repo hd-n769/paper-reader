@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import llm, vault
+from . import chat_memory, llm, vault
 from .config import PROJECT, VAULT, public_settings, save_settings
 from .ingest import ingest_arxiv, ingest_upload, reparse
 from .translator import cached_map, translate_blocks
@@ -304,9 +304,10 @@ async def chat(req: ChatRequest):
     quotes = "\n\n".join(
         f"[引用{' p.' + str(q.page) if q.page else ''}]\n{q.text}" for q in req.quotes if q.text.strip()
     )
+
+    local = ""
     if req.context == "quote" and quotes:
         # 快问模式：只带引用片段及其相邻块，不塞 6 万字全文——否则网关会压缩单轮输出预算，回答必被截断
-        local = ""
         try:
             folder = vault.find_paper(req.paper_id)
             full = folder / "paper.md"
@@ -323,28 +324,8 @@ async def chat(req: ChatRequest):
                 local = "\n\n".join(dict.fromkeys(parts))
         except (FileNotFoundError, OSError):
             local = ""
-        system = f"""你是论文精读助手，正在帮助用户快速理解一段论文内容。
 
-论文标题：{title}
-
-用户选中的片段及其上下文（⟦块号⟧ 标记，回答应主要基于它；若需要论文其他部分的信息，明确说明"引用片段中没有提到"）：
-{local or quotes}
-
-用户选中的片段：
-{quotes}
-"""
-    else:
-        system = f"""你是论文精读助手，正在帮助用户理解这篇论文。
-
-论文标题：{title}
-
-论文全文（带页码标记）：
-{text}
-"""
-        if quotes:
-            system += f"\n\n用户在当前对话中选中的原文片段：\n{quotes}"
-
-    system += """
+    RULES = """
  
 回答规则：
 1. 只基于上面给出的论文内容和用户引用作答；论文没有说明的，明确说“论文没有说明”，不要补脑。
@@ -355,8 +336,7 @@ async def chat(req: ChatRequest):
 6. 数学公式一律用 LaTeX：行内公式用 $...$，独立公式用 $$...$$；下标补全花括号（如 S_{t+1}）；不要用 \\( \\)、\\[ \\] 或裸的方括号包裹公式。
 """
 
-    if req.mode == "quiz":
-        system += """
+    QUIZ = """
  
 当前是理解度考核模式：用户刚点下“读完”按钮，你要通过提问检验他是否真的理解了这篇论文。
 1. 先从论文内容提炼 3–5 道核心问题，覆盖：动机与问题定义、方法机制（为什么这样设计）、关键结果与证据、局限与适用边界。一次只问一道，等用户作答后再问下一道。
@@ -368,12 +348,42 @@ async def chat(req: ChatRequest):
 5. 全部问完后给总评：答对几道、薄弱环节在哪、建议重读哪几页（给页码）。
 """
 
-    msgs = [m.model_dump() for m in req.messages][-12:]
+    def build_system(paper_text: str) -> str:
+        if req.context == "quote" and quotes:
+            head = f"""你是论文精读助手，正在帮助用户快速理解一段论文内容。
+
+论文标题：{title}
+
+用户选中的片段及其上下文（⟦块号⟧ 标记，回答应主要基于它；若需要论文其他部分的信息，明确说明"引用片段中没有提到"）：
+{local or quotes}
+
+用户选中的片段：
+{quotes}
+"""
+        else:
+            head = f"""你是论文精读助手，正在帮助用户理解这篇论文。
+
+论文标题：{title}
+
+论文全文（带页码标记）：
+{paper_text}
+"""
+            if quotes:
+                head += f"\n\n用户在当前对话中选中的原文片段：\n{quotes}"
+        return head + RULES + (QUIZ if req.mode == "quiz" else "")
+
+    system = build_system(text)
+
+    # 历史 = 滑动窗口（原文）+ 更早对话的压缩摘要（见 chat_memory.py）
+    msgs, history_summary = await chat_memory.windowed_history(req.paper_id, req.messages)
+    if history_summary:
+        system += f"\n\n此前对话摘要（更早的对话已压缩，供衔接上下文）：\n{history_summary}"
 
     async def events():
         try:
             # no_thinking：qwen3 系推理链会吃掉输出预算，导致回答中途截断；
             # max_rounds=5：网关若压缩单轮输出预算，靠多轮续写补完
+            print(f"[llm] chat prompt_chars={len(system) + sum(len(m['content']) for m in msgs)} msgs={len(msgs)}", flush=True)
             async for delta in llm.stream(system, msgs, max_tokens=4000, no_thinking=True, max_rounds=5):
                 yield "data: " + json.dumps({"delta": delta}, ensure_ascii=False) + "\n\n"
             yield "data: " + json.dumps({"done": True}) + "\n\n"

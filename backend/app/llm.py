@@ -188,6 +188,9 @@ async def stream(
             {"role": "assistant", "content": partial},
             {"role": "user", "content": "你的输出因长度限制被截断了。从中断处直接继续，不要重复已有内容，不要重新开头，也不要任何解释。"},
         ]
+    # 续写轮次用尽仍未结束：显式标注，避免用户看到静默的半句话
+    if finish == "length":
+        yield "\n\n（回答达到长度上限，可能未完整）"
 
 
 async def test_connection() -> dict:
