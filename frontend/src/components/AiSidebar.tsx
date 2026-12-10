@@ -69,6 +69,7 @@ export default function AiSidebar({
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
   const panelRef = useRef<HTMLElement>(null);
   const dragInfo = useRef<{ startX: number; startW: number } | null>(null);
   const [resizing, setResizing] = useState(false);
@@ -478,8 +479,12 @@ export default function AiSidebar({
             ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onCompositionStart={() => (composingRef.current = true)}
+            onCompositionEnd={() => (composingRef.current = false)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
+                // 中文输入法组词中按回车是确认候选词，不能当作发送
+                if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
                 e.preventDefault();
                 send();
               }

@@ -28,6 +28,7 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
   const init = {
     left: clamp(x - 40, 12, window.innerWidth - 404),
     top: clamp(y + 14, 12, window.innerHeight - 540),
@@ -178,8 +179,12 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
           value={input}
           placeholder="就这段内容提问…"
           onChange={(e) => setInput(e.target.value)}
+          onCompositionStart={() => (composingRef.current = true)}
+          onCompositionEnd={() => (composingRef.current = false)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
+              // 输入法组词中回车只确认候选词，不发送
+              if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
               e.preventDefault();
               void send();
             }
