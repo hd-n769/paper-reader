@@ -411,7 +411,8 @@ def spa(path: str):
         return JSONResponse({"detail": "Not found"}, status_code=404)
     index = DIST / "index.html"
     if index.exists():
-        return FileResponse(index)
+        # index.html 绝不能缓存：它引用带哈希的 JS，缓存旧 HTML 会加载旧版前端
+        return FileResponse(index, headers={"Cache-Control": "no-cache, must-revalidate"})
     return JSONResponse(
         {"detail": "前端尚未构建。开发模式请运行 frontend 的 npm run dev；生产模式先 npm run build。"},
         status_code=404,

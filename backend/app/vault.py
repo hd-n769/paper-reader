@@ -153,6 +153,14 @@ def _is_cross_page_continuation(prev: dict, cur: dict) -> bool:
 
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _cjk_ratio(text: str) -> float:
+    stripped = re.sub(r"\s+", "", text)
+    if not stripped:
+        return 0.0
+    return len(CJK_RE.findall(stripped)) / len(stripped)
 
 
 def is_untranslatable(text: str) -> bool:
@@ -296,6 +304,17 @@ def parse_blocks(md: str) -> list[dict]:
     for b in blocks:
         if b["kind"] == "paragraph" and "ut" not in b and is_untranslatable(b["text"]):
             b["ut"] = True
+    # 语言检测：整篇以中文为主 → 全文不翻译；混合文档按块跳过已是中文的块
+    body_blocks = [b for b in blocks if b["kind"] not in ("code", "math", "image")]
+    total = sum(len(re.sub(r"\s+", "", b["text"])) for b in body_blocks) or 1
+    cjk = sum(len(CJK_RE.findall(b["text"])) for b in body_blocks)
+    if cjk / total >= 0.25:
+        for b in blocks:
+            b["ut"] = True
+    else:
+        for b in body_blocks:
+            if "ut" not in b and _cjk_ratio(b["text"]) >= 0.3:
+                b["ut"] = True
     return blocks
 
 
@@ -337,10 +356,25 @@ def paper_detail(paper_id: str) -> dict:
     }
 
 
+_CTX_CACHE: dict[tuple, tuple[str, str]] = {}
+
+
 def paper_context(paper_id: str, limit: int = 60000) -> tuple[str, str]:
     folder = find_paper(paper_id)
-    fm, _ = read_frontmatter(note_path(folder).read_text("utf-8", "replace"))
+    note = note_path(folder)
     full = folder / "paper.md"
+    try:
+        key = (
+            str(full),
+            full.stat().st_mtime_ns if full.exists() else 0,
+            note.stat().st_mtime_ns if note.exists() else 0,
+            limit,
+        )
+    except OSError:
+        key = (str(full), 0, 0, limit)
+    if key in _CTX_CACHE:
+        return _CTX_CACHE[key]
+    fm, _ = read_frontmatter(note.read_text("utf-8", "replace"))
     title = fm.get("title") or paper_id
     if full.exists():
         # 块号标注的全文：模型引用时可以精确到块（如 [p3-2]、范围 [p3-2..p3-4]），
@@ -356,6 +390,9 @@ def paper_context(paper_id: str, limit: int = 60000) -> tuple[str, str]:
         head = int(limit * 0.7)
         tail = limit - head
         text = text[:head] + "\n\n...[中间内容因长度省略]...\n\n" + text[-tail:]
+    if len(_CTX_CACHE) > 24:
+        _CTX_CACHE.clear()
+    _CTX_CACHE[key] = (title, text)
     return title, text
 
 

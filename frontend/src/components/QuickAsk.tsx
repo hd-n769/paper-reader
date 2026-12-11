@@ -66,27 +66,11 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
     return () => clearTimeout(t);
   }, []);
 
-  // 主助手最近对话作为静默上下文（只读，不展示，也不会被本窗口改写）。
-  // 每条截短到 400 字：整段长回答叠在 6 万字论文上会把请求撑爆，导致输出预算被压缩、回答被截断。
-  const readMainHistory = (): ChatMsg[] => {
-    try {
-      const main = JSON.parse(localStorage.getItem(`pr-chat:${paperId}`) || "[]") as ChatMsg[];
-      return main
-        .filter((m) => m.content?.trim() && m.content !== "（已停止）" && !m.content.startsWith("⚠️"))
-        .slice(-6)
-        .map((m) => ({ ...m, content: m.content.slice(0, 400) }));
-    } catch {
-      return [];
-    }
-  };
-
   const send = async () => {
     const content = input.trim();
     if (!content || streaming) return;
-    const mini = [...msgs, { role: "user" as const, content }];
-    // 静默注入主助手最近 6 条，让快问知道你们聊过什么
-    const silent = readMainHistory().map((m) => ({ ...m, content: `[此前主对话·仅供参考] ${m.content}` }));
-    setMsgs([...mini, { role: "assistant", content: "" }]);
+    const history = [...msgs, { role: "user" as const, content }];
+    setMsgs([...history, { role: "assistant", content: "" }]);
     setInput("");
     setStreaming(true);
     const controller = new AbortController();
@@ -94,7 +78,7 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
     try {
       await streamChat(
         paperId,
-        [...silent, ...mini],
+        history,
         [quote],
         {
           signal: controller.signal,
@@ -119,7 +103,7 @@ export default function QuickAsk({ paperId, quote, x, y, onClose, onCitation }: 
           },
         },
         "chat",
-        "quote",
+        "paper",
       );
     } catch (e: any) {
       if (e?.name !== "AbortError") {
