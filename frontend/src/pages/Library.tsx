@@ -162,7 +162,7 @@ export default function Library({ settings, onSettings }: Props) {
               value={target}
               onChange={(e) => setTarget(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && importArxiv()}
-              placeholder="粘贴 arXiv 链接或 ID，回车导入"
+              placeholder="粘贴 arXiv 链接/ID、网页地址或 PDF 直链，回车导入"
             />
             <button className="btn primary sm" onClick={importArxiv} disabled={busy === "arxiv"}>
               {busy === "arxiv" ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
@@ -180,7 +180,7 @@ export default function Library({ settings, onSettings }: Props) {
         {busy === "arxiv" && (
           <div className="import-hint">
             <Loader2 size={14} className="spin" />
-            正在下载并解析 PDF，通常需要 10–60 秒，请保持页面打开；完成后会自动跳转。
+            正在抓取并解析内容（arXiv / 网页 / PDF 直链），通常需要 10–60 秒，请保持页面打开；完成后会自动跳转。
           </div>
         )}
 

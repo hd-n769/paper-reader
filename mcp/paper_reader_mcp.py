@@ -110,7 +110,7 @@ def read_paper(paper_id: str, page_start: int = 1, page_end: int = 999, max_char
 
 @mcp.tool()
 def import_arxiv(target: str) -> str:
-    """Import an arXiv paper (URL or id) into the local library: download PDF, parse to Markdown, create Chinese title. May take 10-60 seconds."""
+    """Import a paper into the local library from an arXiv URL/id, an arbitrary web page (blog/project release page), or a direct PDF URL. Downloads/parses to Markdown and creates a Chinese title. May take 10-60 seconds."""
     try:
         r = httpx.post(BASE + "/api/ingest", json={"target": target}, timeout=600)
         r.raise_for_status()

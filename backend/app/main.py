@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import chat_memory, llm, vault
 from .config import PROJECT, VAULT, public_settings, save_settings
-from .ingest import ingest_arxiv, ingest_upload, reparse
+from .ingest import ingest_target, ingest_upload, reparse
 from .translator import cached_map, translate_blocks
 
 app = FastAPI(title="Paper Reader", version="0.1.0")
@@ -198,7 +198,7 @@ def update_status(paper_id: str, req: StatusRequest):
 @app.post("/api/ingest")
 async def ingest(req: IngestRequest):
     try:
-        pid = await run_in_threadpool(ingest_arxiv, req.target)
+        pid = await run_in_threadpool(ingest_target, req.target)
     except Exception as e:
         raise HTTPException(400, str(e))
     return {"paper_id": pid}

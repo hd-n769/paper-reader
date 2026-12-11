@@ -78,7 +78,8 @@ def _note_file(folder: Path) -> Path:
 
 
 def _is_complete(folder: Path) -> bool:
-    return (folder / "paper.pdf").exists() and (folder / "paper.md").exists() and _note_file(folder).exists()
+    # 网页导入没有 paper.pdf，fulltext + 笔记齐全即视为完整
+    return (folder / "paper.md").exists() and _note_file(folder).exists()
 
 
 def parse_target(target: str) -> tuple[str, str | None]:
@@ -312,6 +313,170 @@ def ingest_arxiv(target: str) -> str:
         "utf-8",
     )
     return folder.name
+
+
+def _norm_url(url: str) -> str:
+    """归一化 URL 用于去重：去掉查询参数和锚点（OSS 签名链接每次不同）。"""
+    from urllib.parse import urlsplit, urlunsplit
+
+    u = urlsplit(url if re.match(r"^https?://", url, re.I) else "https://" + url)
+    return urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path.rstrip("/"), "", ""))
+
+
+def ingest_url(url: str) -> str:
+    """导入任意网页（博客/项目页/论文发布页）或直链 PDF：正文提取为 paper.md。"""
+    import hashlib
+    from urllib.parse import unquote, urlsplit
+
+    import trafilatura
+
+    url = url.strip()
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    norm = _norm_url(url)
+    base_id = "web-" + hashlib.sha1(norm.encode()).hexdigest()[:12]
+
+    SOURCES.mkdir(parents=True, exist_ok=True)
+    existing = _find_existing(base_id)
+    if existing is not None:
+        if _is_complete(existing):
+            return existing.name
+        shutil.rmtree(existing, ignore_errors=True)
+
+    try:
+        r = httpx.get(url, headers=UA, timeout=90, follow_redirects=True)
+        r.raise_for_status()
+    except httpx.HTTPError as e:
+        raise ValueError(f"抓取网页失败：{e}") from e
+
+    ctype = r.headers.get("content-type", "").lower()
+    if "pdf" in ctype:
+        # 链接直接指向 PDF：走 PDF 解析
+        import tempfile
+
+        path_stem = unquote(Path(urlsplit(url).path).stem) or "Untitled"
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(r.content)
+            tmp_path = Path(tmp.name)
+        try:
+            with pymupdf.open(tmp_path) as doc:
+                title = (doc.metadata or {}).get("title") or path_stem
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        title = re.sub(r"\s+", " ", title).strip() or path_stem
+        folder = SOURCES / safe_title(title)
+        i = 2
+        while folder.exists():
+            folder = SOURCES / f"{safe_title(title)} ({i})"
+            i += 1
+        folder.mkdir(parents=True)
+        (folder / "paper.pdf").write_bytes(r.content)
+        q = parse_pdf(folder / "paper.pdf", folder)
+        title_zh = _zh_title(title)
+        fm = _base_fm(title, title_zh=title_zh, source_url=url, parser=q["engine"])
+        body = f"""# {title}
+
+> [!info] 元信息
+> 来自 [网页 PDF]({url})
+
+## 摘要
+
+## 我的批注
+"""
+        _write_note(folder, fm, body)
+        meta_path(folder).write_text(
+            json.dumps({"base_id": base_id, "title": title, "title_zh": title_zh, "source_url": url, "parse": q}, ensure_ascii=False, indent=2) + "\n",
+            "utf-8",
+        )
+        return folder.name
+
+    html = r.text
+    meta = trafilatura.extract_metadata(html, default_url=url)
+    title = (getattr(meta, "title", None) or "").strip()
+    if not title:
+        m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+        title = re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
+    if not title:
+        title = url.rstrip("/").rsplit("/", 1)[-1] or "Untitled"
+    title = re.sub(r"\s*[|–—-]\s*[^|–—-]{0,40}$", "", title).strip() or title
+
+    body_md = trafilatura.extract(
+        html,
+        url=url,
+        output_format="markdown",
+        include_links=True,
+        include_formatting=True,
+        favor_recall=True,
+    )
+    if not body_md or len(body_md) < 400:
+        raise ValueError("未能从该网页提取到足够正文（可能是纯 JS 渲染页面），请换一篇或提供 PDF 链接")
+
+    authors = [a.strip() for a in re.split(r"\s*(?:,|;| and )\s*", (getattr(meta, "author", "") or "")) if a.strip()][:12]
+    published = (getattr(meta, "date", "") or "")[:10] or date.today().isoformat()
+
+    name = safe_title(title)
+    folder = SOURCES / name
+    if folder.exists():
+        folder = SOURCES / f"{name} ({base_id})"
+    folder.mkdir(parents=True, exist_ok=False)
+
+    md = "<!-- page: 1 -->\n\n" + body_md.strip() + "\n"
+    (folder / "paper.md").write_text(md, "utf-8")
+    q = _quality(md, 1, folder)
+    q["engine"] = "web"
+    # 网页正文提取不走 PDF 解析质量评估（无分页/无图表），避免误报"质量偏低"引导重解析
+    q["quality"] = "ok"
+    q["flags"] = []
+
+    title_zh = _zh_title(title)
+    fm = _base_fm(
+        title,
+        title_zh=title_zh,
+        authors=authors,
+        published=published,
+        source_url=url,
+        parser="web",
+        pdf="",
+    )
+    body = f"""# {title}
+
+> [!info] 元信息
+> {'、'.join(authors[:4]) + ' · ' if authors else ''}{published} · [原文链接]({url})
+
+## 我的批注
+"""
+    _write_note(folder, fm, body)
+    meta_path(folder).write_text(
+        json.dumps(
+            {
+                "base_id": base_id,
+                "title": title,
+                "title_zh": title_zh,
+                "authors": authors,
+                "published": published,
+                "source_url": url,
+                "parse": q,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        "utf-8",
+    )
+    return folder.name
+
+
+def ingest_target(target: str) -> str:
+    """统一入口：arXiv ID/链接走 arXiv，普通网页走网页抓取。"""
+    t = target.strip()
+    if re.match(r"^https?://", t, re.I) and not re.search(r"arxiv\.org", t, re.I):
+        return ingest_url(t)
+    try:
+        return ingest_arxiv(t)
+    except ValueError:
+        if re.match(r"^https?://", t, re.I):
+            return ingest_url(t)
+        raise
 
 
 def ingest_upload(filename: str, data: bytes) -> str:
