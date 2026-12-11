@@ -18,3 +18,4 @@ data/*.db
 data/server.log
 data/server.pid
 backend/.venv/
+data/chat_summaries/
